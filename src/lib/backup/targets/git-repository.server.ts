@@ -328,11 +328,23 @@ function pendingGitChangesError(): BackupError {
   )
 }
 
+function isBytePreservingGitPath(relativePath: string): boolean {
+  const normalized = relativePath.replaceAll('\\', '/')
+  return (
+    normalized === 'manifest.json' ||
+    normalized.endsWith('/manifest.json') ||
+    normalized.startsWith('drive/')
+  )
+}
+
 async function assertNoPendingTrackedChanges(repoDir: string): Promise<void> {
-  // `status` treats clean/smudge filters and autocrlf as modifications even
-  // when the worktree bytes match the index. Compare the index to HEAD, then
-  // raw worktree bytes to the index, so only changes `reset --hard` would
-  // discard block the backup.
+  // Staged changes are always pending. Worktree checks stay byte-exact for
+  // drive/** and manifest.json, which are stored without line-ending or
+  // filter conversion. Other tracked files may be CRLF on disk and LF in the
+  // index when autocrlf or an eol attribute says so. A raw match still counts
+  // as clean, so a clean filter that does not change the on-disk bytes is not
+  // a pending edit. When the bytes differ, accept the file only if Git's own
+  // add-time hash reproduces the index blob.
   const head = await runGitText(
     ['rev-parse', '--verify', '--quiet', 'HEAD'],
     repoDir,
@@ -350,6 +362,7 @@ async function assertNoPendingTrackedChanges(repoDir: string): Promise<void> {
   if (staged.trim().length > 0) throw pendingGitChangesError()
   const root = path.resolve(repoDir)
   const rootPrefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`
+  const conversionChecks: Array<{ relativePath: string; oid: string }> = []
   for (const record of listed.split('\0')) {
     if (!record) continue
     const tab = record.indexOf('\t')
@@ -376,8 +389,47 @@ async function assertNoPendingTrackedChanges(repoDir: string): Promise<void> {
       mode === '120000'
         ? gitBlobOid(Buffer.from(await readlink(absolute)), algorithm)
         : await hashWorktreeBlob(absolute, info.size, algorithm)
-    if (worktreeOid !== oid) throw pendingGitChangesError()
+    if (worktreeOid === oid) continue
+    if (mode === '120000' || isBytePreservingGitPath(relativePath)) {
+      throw pendingGitChangesError()
+    }
+    conversionChecks.push({ relativePath, oid })
   }
+
+  if (conversionChecks.length === 0) return
+  const converted = await hashWorktreeWithGitConversions(
+    repoDir,
+    conversionChecks.map((check) => check.relativePath),
+  )
+  for (const check of conversionChecks) {
+    if (converted.get(check.relativePath) !== check.oid) {
+      throw pendingGitChangesError()
+    }
+  }
+}
+
+async function hashWorktreeWithGitConversions(
+  repoDir: string,
+  relativePaths: ReadonlyArray<string>,
+): Promise<Map<string, string>> {
+  const oids = new Map<string, string>()
+  const chunkSize = 50
+  for (let start = 0; start < relativePaths.length; start += chunkSize) {
+    const chunk = relativePaths.slice(start, start + chunkSize)
+    const stdout = await runGitText(['hash-object', '--', ...chunk], repoDir)
+    const lines = stdout.split('\n').filter((line) => line.length > 0)
+    if (lines.length !== chunk.length) {
+      throw new BackupError(
+        500,
+        'Git hash-object did not return one id per tracked file',
+        'GIT_ERROR',
+      )
+    }
+    for (let index = 0; index < chunk.length; index += 1) {
+      oids.set(chunk[index] ?? '', lines[index] ?? '')
+    }
+  }
+  return oids
 }
 
 function trackedWorktreeModeMatches(

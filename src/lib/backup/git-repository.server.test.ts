@@ -312,4 +312,89 @@ describe('git-repository backup target', () => {
     )
     expect(headAfter.trim()).toBe(headBefore.trim())
   })
+
+  it('accepts a clean autocrlf checkout and still rejects a real README edit', async () => {
+    await mkdir(repoDir, { recursive: true })
+    await execFileAsync('git', ['init', '-b', 'backups'], { cwd: repoDir })
+    await execFileAsync('git', ['config', 'user.name', 'Test'], {
+      cwd: repoDir,
+    })
+    await execFileAsync('git', ['config', 'user.email', 'test@local'], {
+      cwd: repoDir,
+    })
+    await execFileAsync('git', ['config', 'core.autocrlf', 'true'], {
+      cwd: repoDir,
+    })
+
+    const readmePath = path.join(repoDir, 'README.md')
+    const committedReadme = 'hello\r\nworld\r\n'
+    await writeFile(readmePath, committedReadme, 'utf8')
+    await execFileAsync('git', ['add', 'README.md'], { cwd: repoDir })
+    await execFileAsync(
+      'git',
+      ['-c', 'commit.gpgsign=false', 'commit', '-m', 'Initial README'],
+      { cwd: repoDir },
+    )
+    await rm(readmePath)
+    await execFileAsync('git', ['checkout', '--', 'README.md'], {
+      cwd: repoDir,
+    })
+
+    const { stdout: indexOid } = await execFileAsync(
+      'git',
+      ['rev-parse', ':README.md'],
+      { cwd: repoDir },
+    )
+    const { stdout: rawOid } = await execFileAsync(
+      'git',
+      ['hash-object', '--no-filters', '--', 'README.md'],
+      { cwd: repoDir },
+    )
+    expect(await readFile(readmePath, 'utf8')).toBe(committedReadme)
+    expect(rawOid.trim()).not.toBe(indexOid.trim())
+
+    await writeFile(path.join(driveDir, 'doc.mrbl'), 'line one\n', 'utf8')
+    await manager.updateConfig({
+      activeProvider: 'git-repository',
+      targets: {
+        'git-repository': {
+          directory: repoDir,
+          branch: 'backups',
+          remoteUrl: '',
+          autoPush: false,
+        },
+      },
+    })
+
+    const run = await manager.runBackup({ trigger: 'manual' })
+    expect(run.status).toBe('success')
+    expect(await readFile(readmePath, 'utf8')).toBe(committedReadme)
+
+    const repoDriveFile = path.join(repoDir, 'drive', 'doc.mrbl')
+    const preservedDrive = await readFile(repoDriveFile)
+    await writeFile(repoDriveFile, 'line one\r\n', 'utf8')
+    await expect(
+      manager.runBackup({ trigger: 'manual' }),
+    ).rejects.toMatchObject({ code: 'GIT_PENDING_CHANGES' })
+    expect(await readFile(repoDriveFile, 'utf8')).toBe('line one\r\n')
+    await writeFile(repoDriveFile, preservedDrive)
+
+    const { stdout: headBefore } = await execFileAsync(
+      'git',
+      ['rev-parse', 'HEAD'],
+      { cwd: repoDir },
+    )
+    const editedReadme = 'hello\r\nedited\r\n'
+    await writeFile(readmePath, editedReadme, 'utf8')
+    await expect(
+      manager.runBackup({ trigger: 'manual' }),
+    ).rejects.toMatchObject({ code: 'GIT_PENDING_CHANGES' })
+    expect(await readFile(readmePath, 'utf8')).toBe(editedReadme)
+    const { stdout: headAfter } = await execFileAsync(
+      'git',
+      ['rev-parse', 'HEAD'],
+      { cwd: repoDir },
+    )
+    expect(headAfter.trim()).toBe(headBefore.trim())
+  })
 })
