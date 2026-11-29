@@ -101,7 +101,12 @@ import {
   buildClientSearchIndex,
   fetchDriveSearch,
 } from '#/lib/search'
-import type { SearchDriveOptions, SearchFilterType } from '#/lib/search'
+import type {
+  DriveSearchIndex,
+  SearchDriveOptions,
+  SearchFilterType,
+  SearchResultItem,
+} from '#/lib/search'
 import {
   buildDriveChatModels,
   buildDriveSnapshot,
@@ -237,6 +242,8 @@ import { cn } from '#/lib/utils'
 import {
   WorkspaceCommandPalette,
   createBlankDocumentFile,
+  createDriveSearchCommandSource,
+  registerCommandSource,
 } from '#/components/command-palette'
 import type { WorkspaceCommandSourceDeps } from '#/components/command-palette'
 
@@ -1161,6 +1168,12 @@ export function XDriveWorkspace({
   const pendingChatActionIdsRef = useRef(new Set<string>())
   const chatThreadsRef = useRef<DriveChatThread[]>(chatThreads)
   chatThreadsRef.current = chatThreads
+  const clientSearchIndexRef = useRef<{
+    docs: MarbleDocumentFile[]
+    folders: DriveFolder[]
+    chatThreads: DriveChatThread[]
+    index: DriveSearchIndex
+  } | null>(null)
   const activeChatThreadIdRef = useRef<string>(localActiveChatThreadId)
   const docThreadsRef = useRef<Partial<Record<string, AIMessage[]>>>(threads)
   docThreadsRef.current = threads
@@ -2011,29 +2024,69 @@ export function XDriveWorkspace({
     )
   }
 
+  function searchClientFallback(options: SearchDriveOptions) {
+    const currentDocs = allDocsRef.current
+    const currentFolders = foldersRef.current
+    const currentThreads = chatThreadsRef.current
+    const cached = clientSearchIndexRef.current
+    const index =
+      cached &&
+      cached.docs === currentDocs &&
+      cached.folders === currentFolders &&
+      cached.chatThreads === currentThreads
+        ? cached.index
+        : buildClientSearchIndex({
+            docs: currentDocs,
+            folders: currentFolders,
+            chatThreads: currentThreads,
+          })
+    if (!cached || cached.index !== index) {
+      clientSearchIndexRef.current = {
+        docs: currentDocs,
+        folders: currentFolders,
+        chatThreads: currentThreads,
+        index,
+      }
+    }
+    return index.search(options)
+  }
+
   async function runWorkspaceSearch(
     options: SearchDriveOptions,
     signal?: AbortSignal,
   ) {
     if (!syncWithServer) {
-      return buildClientSearchIndex({
-        docs: allDocsRef.current,
-        folders: foldersRef.current,
-        chatThreads: chatThreadsRef.current,
-      }).search(options)
+      return searchClientFallback(options)
     }
     try {
       return await fetchDriveSearch(options, { signal })
     } catch (error) {
       if (error instanceof DriveSearchError && error.code === 'UNAVAILABLE') {
-        return buildClientSearchIndex({
-          docs: allDocsRef.current,
-          folders: foldersRef.current,
-          chatThreads: chatThreadsRef.current,
-        }).search(options)
+        return searchClientFallback(options)
       }
       throw error
     }
+  }
+
+  function openSearchResult(item: SearchResultItem) {
+    if (item.type === 'folder') {
+      navigateToFolder(item.id)
+      return
+    }
+    if (item.type === 'chat') {
+      handleSelectChatThread(item.id)
+      if (!isRouted) visit('home', 'chat')
+      return
+    }
+    if (item.trashed) {
+      if (isRouted) {
+        navigateWithGlobalSearch(item.href)
+      } else {
+        visit('home', 'trash')
+      }
+      return
+    }
+    openDocument(item.id)
   }
 
   // Canonicalize folder & document slugs, track open tabs, and keep document.title fresh
@@ -6317,9 +6370,33 @@ export function XDriveWorkspace({
     saveCurrentAsTemplate: (doc: MarbleDocumentFile) =>
       setSaveTemplateTarget(doc),
     isDocTemplate,
+    searchDrive: runWorkspaceSearch,
+    openSearchResult,
+    openFullSearch: (query: string) => {
+      const trimmed = query.trim()
+      setLocalSearchQuery(trimmed)
+      setLocalSearchTypeFilter('all')
+      setLocalSearchIncludeTrash(false)
+      if (isRouted) {
+        navigateWithGlobalSearch('/search', { q: trimmed || undefined })
+      } else {
+        visit('home', 'search')
+      }
+    },
   }
   const paletteActionsRef = useRef(paletteActions)
   paletteActionsRef.current = paletteActions
+
+  useEffect(() => {
+    const source = createDriveSearchCommandSource({
+      searchFn: (options, signal) =>
+        paletteActionsRef.current.searchDrive(options, signal),
+      onOpenResult: (item) => paletteActionsRef.current.openSearchResult(item),
+      onOpenFullSearch: (query) =>
+        paletteActionsRef.current.openFullSearch(query),
+    })
+    return registerCommandSource(source)
+  }, [])
 
   const commandPaletteDeps = useMemo<WorkspaceCommandSourceDeps>(
     () => ({
@@ -7789,26 +7866,7 @@ export function XDriveWorkspace({
                   onIncludeTrashChange={setSearchIncludeTrash}
                   searchFn={runWorkspaceSearch}
                   initialIndexedCount={docs.length + folders.length}
-                  onOpenResult={(item) => {
-                    if (item.type === 'folder') {
-                      navigateToFolder(item.id)
-                      return
-                    }
-                    if (item.type === 'chat') {
-                      handleSelectChatThread(item.id)
-                      if (!isRouted) visit('home', 'chat')
-                      return
-                    }
-                    if (item.trashed) {
-                      if (isRouted) {
-                        navigateWithGlobalSearch(item.href)
-                      } else {
-                        visit('home', 'trash')
-                      }
-                      return
-                    }
-                    openDocument(item.id)
-                  }}
+                  onOpenResult={openSearchResult}
                 />
               )}
 

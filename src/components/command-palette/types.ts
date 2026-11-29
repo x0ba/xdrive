@@ -23,6 +23,12 @@ export interface CommandItem {
   id: string
   label: string
   subtitle?: string
+  /** Optional contextual body/message excerpt rendered beneath the label. */
+  snippet?: string
+  /** Precomputed UTF-16 half-open highlight ranges `[start, end)` within `snippet`. */
+  snippetRanges?: Array<[number, number]>
+  /** Precomputed UTF-16 half-open highlight ranges `[start, end)` within `label`. */
+  labelRanges?: Array<[number, number]>
   section: CommandSectionId
   /** Optional custom heading when `section` is not one of the built-in sections. */
   sectionLabel?: string
@@ -38,6 +44,10 @@ export interface CommandItem {
   score?: number
   /** Bypass fuzzy text filtering so dynamic/full-text search items stay visible for non-empty queries. */
   alwaysMatch?: boolean
+  /** Keep the palette open after invoking `onSelect` (used by inline pagination actions). */
+  keepOpen?: boolean
+  /** Marks catch-all fallback items so auto-selection promotes to real async results. */
+  isFallback?: boolean
   disabled?: boolean
   onSelect: () => void | Promise<void>
 }
@@ -60,6 +70,10 @@ export interface CommandSource {
   minQueryLength?: number
   /** Optional debounce delay in milliseconds before invoking an async source. */
   debounceMs?: number
+  /** Optional subscription for stateful sources (e.g. incremental pagination). */
+  subscribe?: (listener: () => void) => () => void
+  /** Optional lifecycle hook invoked when the palette closes or retries a failed source. */
+  reset?: () => void
   getItems: (
     query: string,
     ctx: CommandContext,

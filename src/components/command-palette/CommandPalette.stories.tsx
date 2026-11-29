@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties } from 'react'
 import type { Meta, StoryObj } from '@storybook/tanstack-react'
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
@@ -9,9 +9,20 @@ import {
   INITIAL_WORKSPACE_DOCS,
   PREDEFINED_MARBLE_TEMPLATES,
 } from '#/lib/marble/templates'
-import type { DriveFolder } from '#/lib/types'
+import {
+  DriveSearchError,
+  buildClientSearchIndex,
+  searchResultKey,
+} from '#/lib/search'
+import type {
+  SearchDriveOptions,
+  SearchDriveResponse,
+  SearchResultItem,
+} from '#/lib/search'
+import type { DriveFolder, MarbleDocumentFile } from '#/lib/types'
 import { XDriveWorkspace } from '#/components/workspace/XDriveWorkspace'
 import { CommandPalette } from './CommandPalette'
+import { createDriveSearchCommandSource } from './drive-search-source'
 import { CommandSourceRegistry } from './registry'
 import { createBuiltinCommandSources, createNavigationSource } from './sources'
 import type { CommandContext, CommandItem, CommandSource } from './types'
@@ -153,12 +164,14 @@ function PaletteStoryFrame({
   defaultOpen = true,
   initialQuery = '',
   sources,
+  registry,
   lightTheme = false,
   onSelectLog,
 }: {
   defaultOpen?: boolean
   initialQuery?: string
   sources?: CommandSource[]
+  registry?: CommandSourceRegistry
   lightTheme?: boolean
   onSelectLog?: (message: string) => void
 }) {
@@ -246,6 +259,7 @@ function PaletteStoryFrame({
         open={open}
         onOpenChange={setOpen}
         sources={resolvedSources}
+        registry={registry}
         context={{
           ...DEMO_CONTEXT,
           theme: lightTheme ? 'light' : 'dark',
@@ -729,5 +743,660 @@ export const WorkspaceIntegration: Story = {
       workspace!,
     ).findByLabelText<HTMLTextAreaElement>('Message xDrive Assistant')
     await expect(remountedComposer.value).toBe('')
+  },
+}
+
+const onDriveSearchSelect = fn()
+
+function DriveContentSearchHarness({
+  onSelectLog,
+}: {
+  onSelectLog?: (message: string) => void
+}) {
+  const index = useMemo(
+    () =>
+      buildClientSearchIndex({
+        docs: INITIAL_WORKSPACE_DOCS,
+        folders: DEMO_FOLDERS,
+        chatThreads: DEMO_THREADS,
+      }),
+    [],
+  )
+  const sources = useMemo(
+    () =>
+      makeDemoSources({
+        onOpenDocument: (docId) => onSelectLog?.(`doc:${docId}`),
+        onOpenFolder: (folderId) =>
+          onSelectLog?.(`folder:${folderId ?? 'root'}`),
+        onOpenChatThread: (threadId) => onSelectLog?.(`chat:${threadId}`),
+        onStartAiPrompt: (prompt) => onSelectLog?.(`ai:${prompt ?? ''}`),
+      }),
+    [onSelectLog],
+  )
+  const registry = useMemo(() => {
+    const reg = new CommandSourceRegistry()
+    reg.register(
+      createDriveSearchCommandSource({
+        debounceMs: 40,
+        searchFn: async (opts) => index.search(opts),
+        onOpenResult: (item) => onSelectLog?.(`${item.type}:${item.id}`),
+        onOpenFullSearch: (query) => onSelectLog?.(`full-search:${query}`),
+      }),
+    )
+    return reg
+  }, [index, onSelectLog])
+
+  return (
+    <PaletteStoryFrame
+      defaultOpen
+      initialQuery=""
+      sources={sources}
+      registry={registry}
+      onSelectLog={onSelectLog}
+    />
+  )
+}
+
+/**
+ * Cmd-K command palette wired with `createDriveSearchCommandSource` over local
+ * document contents, verifying body-only content matches, snippet highlights,
+ * fallback promotion, and direct navigation on Enter.
+ *
+ * @summary Full-text Drive content search inside the command palette
+ */
+export const DriveContentSearch: Story = {
+  args: { ...Empty.args },
+  render: () => <DriveContentSearchHarness onSelectLog={onDriveSearchSelect} />,
+  play: async ({ canvasElement }) => {
+    onDriveSearchSelect.mockClear()
+    const user = userEvent.setup({ delay: null })
+    const canvas = within(canvasElement)
+    const body = within(document.body)
+
+    const dialog1 = await body.findByRole('dialog', { name: 'Command palette' })
+    const combobox1 = within(dialog1).getByRole('combobox')
+    await user.type(combobox1, 'Chinchilla')
+
+    const group1 = await within(dialog1).findByRole('group', {
+      name: 'Drive Search',
+    })
+    const hit1 = await within(group1).findByRole('option', {
+      name: /Scaling Bench: Argon vs Flash/i,
+    })
+    await expect(hit1).toBeVisible()
+    await expect(hit1).toHaveTextContent(/Chinchilla token budget/i)
+    await expect(hit1).toHaveAttribute('aria-selected', 'true')
+
+    await user.keyboard('{Enter}')
+    await waitFor(() => {
+      expect(onDriveSearchSelect).toHaveBeenCalledWith(
+        'document:ws-scaling-bench',
+      )
+      expect(body.queryByRole('dialog', { name: 'Command palette' })).toBeNull()
+    })
+
+    // Reopen and verify multi-document body match
+    await user.click(canvas.getByRole('button', { name: /Open palette/i }))
+    const dialog2 = await body.findByRole('dialog', { name: 'Command palette' })
+    await user.type(within(dialog2).getByRole('combobox'), 'depolarizing')
+
+    const group2 = await within(dialog2).findByRole('group', {
+      name: 'Drive Search',
+    })
+    await expect(
+      await within(group2).findByRole('option', {
+        name: /Threshold of the Rotated Surface Code/i,
+      }),
+    ).toBeVisible()
+    await expect(
+      within(group2).getByRole('option', {
+        name: /Logical Memory Specification/i,
+      }),
+    ).toBeVisible()
+  },
+}
+
+const PAGINATION_SAMPLE_RESULTS: SearchResultItem[] = Array.from(
+  { length: 7 },
+  (_, index) => {
+    const snippet = `Syndrome calibration log #${index + 1} with depolarizing noise sweep notes.`
+    const start = snippet.indexOf('depolarizing')
+    return {
+      id: `paginated-doc-${index + 1}`,
+      type: 'document',
+      title: `Lattice Calibration Run ${index + 1}`,
+      href: `/d/paginated-doc-${index + 1}/lattice-calibration-run-${index + 1}`,
+      score: 100 - index * 5,
+      snippet,
+      snippetMatches: [{ start, end: start + 'depolarizing'.length }],
+      titleMatches: [],
+      matchedFields: ['body'],
+      location: 'Lab',
+      updatedAt: `2026-11-2${Math.min(7, index + 1)}T10:00:00.000Z`,
+      trashed: false,
+      category: 'document',
+      fileName: `lattice-calibration-${index + 1}.mrbl`,
+    }
+  },
+)
+
+function DriveSearchPaginationHarness({
+  recordedCalls,
+  onSelectLog,
+}: {
+  recordedCalls: SearchDriveOptions[]
+  onSelectLog?: (message: string) => void
+}) {
+  const sources = useMemo(() => makeDemoSources(), [])
+  const registry = useMemo(() => {
+    const reg = new CommandSourceRegistry()
+    reg.register(
+      createDriveSearchCommandSource({
+        debounceMs: 25,
+        pageSize: 3,
+        searchFn: async (opts): Promise<SearchDriveResponse> => {
+          recordedCalls.push({
+            ...opts,
+            excludeKeys: opts.excludeKeys ? [...opts.excludeKeys] : undefined,
+          })
+          const excluded = new Set(opts.excludeKeys ?? [])
+          const eligible = PAGINATION_SAMPLE_RESULTS.filter(
+            (item) => !excluded.has(searchResultKey(item)),
+          )
+          const limit = opts.limit ?? 3
+          const offset = opts.offset ?? 0
+          const page = eligible.slice(offset, offset + limit)
+          return {
+            query: opts.query,
+            terms: ['depolarizing'],
+            results: page,
+            total: PAGINATION_SAMPLE_RESULTS.length,
+            hasMore: offset + page.length < eligible.length,
+            counts: {
+              all: PAGINATION_SAMPLE_RESULTS.length,
+              document: PAGINATION_SAMPLE_RESULTS.length,
+              whiteboard: 0,
+              folder: 0,
+              chat: 0,
+            },
+            tookMs: 3,
+            indexedCount: PAGINATION_SAMPLE_RESULTS.length,
+          }
+        },
+        onOpenResult: (item) => onSelectLog?.(`open:${item.id}`),
+        onOpenFullSearch: (query) => onSelectLog?.(`full-search:${query}`),
+      }),
+    )
+    return reg
+  }, [recordedCalls, onSelectLog])
+
+  return (
+    <PaletteStoryFrame
+      defaultOpen
+      initialQuery="depolarizing"
+      sources={sources}
+      registry={registry}
+      onSelectLog={onSelectLog}
+    />
+  )
+}
+
+const recordedPaginationCalls: SearchDriveOptions[] = []
+const onPaginationAction = fn()
+
+/**
+ * Exercises stable `excludeKeys` / `hasMore` inline pagination inside the
+ * Drive Search section without closing the palette or duplicating hits.
+ *
+ * @summary Inline Load more pagination with excludeKeys
+ */
+export const DriveSearchPagination: Story = {
+  args: { ...Empty.args },
+  render: () => {
+    recordedPaginationCalls.length = 0
+    return (
+      <DriveSearchPaginationHarness
+        recordedCalls={recordedPaginationCalls}
+        onSelectLog={onPaginationAction}
+      />
+    )
+  },
+  play: async () => {
+    onPaginationAction.mockClear()
+    const user = userEvent.setup({ delay: null })
+    const body = within(document.body)
+    const dialog = await body.findByRole('dialog', { name: 'Command palette' })
+    const scope = within(dialog)
+
+    const group = await scope.findByRole('group', { name: 'Drive Search' })
+    await expect(
+      await within(group).findByRole('option', {
+        name: /Lattice Calibration Run 1/i,
+      }),
+    ).toBeVisible()
+    await expect(
+      within(group).getByRole('option', { name: /Lattice Calibration Run 3/i }),
+    ).toBeVisible()
+    await expect(
+      within(group).queryByRole('option', {
+        name: /Lattice Calibration Run 4/i,
+      }),
+    ).toBeNull()
+
+    const loadMore1 = within(group).getByRole('option', {
+      name: /Load more Drive results, Showing 3 of 7 matches/i,
+    })
+    await expect(loadMore1).toBeVisible()
+    await expect(
+      within(group).getByRole('option', {
+        name: /View all 7 results in Search/i,
+      }),
+    ).toBeVisible()
+
+    // Click Load more -> keeps palette open, passes first 3 excludeKeys
+    await user.click(loadMore1)
+    await expect(
+      await within(group).findByRole('option', {
+        name: /Lattice Calibration Run 6/i,
+      }),
+    ).toBeVisible()
+    expect(recordedPaginationCalls[1]?.excludeKeys).toEqual([
+      'document:paginated-doc-1',
+      'document:paginated-doc-2',
+      'document:paginated-doc-3',
+    ])
+
+    const loadMore2 = within(group).getByRole('option', {
+      name: /Load more Drive results, Showing 6 of 7 matches/i,
+    })
+    await user.click(loadMore2)
+    await expect(
+      await within(group).findByRole('option', {
+        name: /Lattice Calibration Run 7/i,
+      }),
+    ).toBeVisible()
+    await waitFor(() => {
+      expect(
+        within(group).queryByRole('option', {
+          name: /Load more Drive results/i,
+        }),
+      ).toBeNull()
+    })
+  },
+}
+
+function DriveSearchErrorHarness({
+  includeBuiltins = true,
+}: {
+  includeBuiltins?: boolean
+}) {
+  const index = useMemo(
+    () =>
+      buildClientSearchIndex({
+        docs: INITIAL_WORKSPACE_DOCS,
+        folders: DEMO_FOLDERS,
+        chatThreads: DEMO_THREADS,
+      }),
+    [],
+  )
+  const sources = useMemo(
+    () => (includeBuiltins ? makeDemoSources() : []),
+    [includeBuiltins],
+  )
+  const registry = useMemo(() => {
+    let attempts = 0
+    const reg = new CommandSourceRegistry()
+    reg.register(
+      createDriveSearchCommandSource({
+        debounceMs: 25,
+        searchFn: async (opts) => {
+          attempts += 1
+          if (attempts === 1) {
+            throw new DriveSearchError('Search index unavailable', {
+              status: 500,
+              code: 'HTTP_ERROR',
+            })
+          }
+          return index.search(opts)
+        },
+        onOpenResult: () => {},
+      }),
+    )
+    return reg
+  }, [index])
+
+  return (
+    <PaletteStoryFrame
+      defaultOpen
+      initialQuery={includeBuiltins ? 'Chinchilla' : 'Chinchilla'}
+      sources={sources}
+      registry={registry}
+    />
+  )
+}
+
+/**
+ * Surfaces Drive search failures as an inline alert while keeping built-in
+ * sources usable, and recovers cleanly when the user clicks Retry.
+ *
+ * @summary Inline error banner with one-click Retry recovery
+ */
+export const DriveSearchErrorAndRetry: Story = {
+  args: { ...Empty.args },
+  render: () => <DriveSearchErrorHarness includeBuiltins />,
+  play: async () => {
+    const user = userEvent.setup({ delay: null })
+    const body = within(document.body)
+    const dialog = await body.findByRole('dialog', { name: 'Command palette' })
+    const scope = within(dialog)
+
+    const alert = await scope.findByTestId('command-palette-error')
+    await expect(alert).toBeVisible()
+    await expect(alert).toHaveTextContent(/Search index unavailable/i)
+    await expect(
+      scope.getByRole('option', { name: /Ask AI: "Chinchilla"/i }),
+    ).toBeVisible()
+
+    await user.click(within(alert).getByRole('button', { name: /Retry/i }))
+
+    await waitFor(() => {
+      expect(scope.queryByTestId('command-palette-error')).toBeNull()
+      expect(
+        scope.getByRole('option', { name: /Scaling Bench: Argon vs Flash/i }),
+      ).toBeVisible()
+    })
+  },
+}
+
+/**
+ * Full error view when Drive Search is the sole source, recovering on Retry
+ * and falling through to the empty state when a query has zero matches.
+ *
+ * @summary Zero-item Drive search error recovery and empty state
+ */
+export const DriveSearchOnlyErrorAndEmpty: Story = {
+  args: { ...Empty.args },
+  render: () => <DriveSearchErrorHarness includeBuiltins={false} />,
+  play: async () => {
+    const user = userEvent.setup({ delay: null })
+    const body = within(document.body)
+    const dialog = await body.findByRole('dialog', { name: 'Command palette' })
+    const scope = within(dialog)
+
+    const alert = await scope.findByTestId('command-palette-error')
+    await expect(alert).toBeVisible()
+    await expect(alert).toHaveTextContent(/Unable to search Drive/i)
+
+    await user.click(within(alert).getByRole('button', { name: /Try again/i }))
+    await expect(
+      await scope.findByRole('option', {
+        name: /Scaling Bench: Argon vs Flash/i,
+      }),
+    ).toBeVisible()
+
+    const combobox = scope.getByRole('combobox')
+    await user.clear(combobox)
+    await user.type(combobox, 'nonexistent-quorum-token')
+
+    const empty = await scope.findByTestId('command-palette-empty')
+    await expect(empty).toBeVisible()
+    await expect(empty).toHaveTextContent(
+      'No results for "nonexistent-quorum-token"',
+    )
+  },
+}
+
+/**
+ * Full `XDriveWorkspace` integration in local mode (`syncWithServer={false}`),
+ * verifying that Cmd/Ctrl-K searches document body text via `registerCommandSource`
+ * and opens the selected document.
+ *
+ * @summary End-to-end workspace local-mode body content search via Cmd/Ctrl-K
+ */
+export const WorkspaceContentSearch: Story = {
+  args: { ...Empty.args },
+  render: () => (
+    <XDriveWorkspace
+      initialTheme="dark"
+      initialNav="drive"
+      initialActiveTabId="home"
+      initialDocs={INITIAL_WORKSPACE_DOCS}
+      initialTemplates={PREDEFINED_MARBLE_TEMPLATES}
+      initialAiSidebarOpen={false}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    const user = userEvent.setup({ delay: null })
+    const body = within(document.body)
+    const workspace = canvasElement.querySelector<HTMLElement>(
+      '[data-component="xdrive-workspace"]',
+    )
+    expect(workspace).not.toBeNull()
+
+    await user.keyboard('{Control>}k{/Control}')
+    const dialog = await body.findByRole('dialog', { name: 'Command palette' })
+    await user.type(within(dialog).getByRole('combobox'), 'Chinchilla')
+
+    const searchGroup = await within(dialog).findByRole('group', {
+      name: 'Drive Search',
+    })
+    const hit = await within(searchGroup).findByRole('option', {
+      name: /Scaling Bench: Argon vs Flash/i,
+    })
+    await expect(hit).toBeVisible()
+    await expect(hit).toHaveTextContent(/Chinchilla token budget/i)
+    await expect(hit).toHaveAttribute('aria-selected', 'true')
+
+    await user.keyboard('{Enter}')
+    await expect(
+      await within(workspace!).findByText('scaling-bench-argon-flash.mrbl'),
+    ).toBeVisible()
+  },
+}
+
+const SERVER_MODE_EXTRA_DOCS: MarbleDocumentFile[] = Array.from(
+  { length: 10 },
+  (_, index) => {
+    const num = index + 1
+    const base = INITIAL_WORKSPACE_DOCS[0]
+    const slug = `cryostat-run-${num}`
+    return {
+      ...base,
+      id: `ws-cryostat-${num}`,
+      slug,
+      fileName: `${slug}.mrbl`,
+      title: `Cryostat Run ${num}`,
+      description: `Dilution fridge cooldown log #${num}`,
+      category: 'document',
+      isTemplate: false,
+      starred: false,
+      pinned: false,
+      tags: ['cryostat', 'run'],
+      folder: 'My Drive',
+      folderId: null,
+      updatedAt: `2026-11-${String(10 + num).padStart(2, '0')}T12:00:00.000Z`,
+      source: `<!doctype html><html><body><article data-marble-id="doc-body"><h1>Cryostat Run ${num}</h1><p>Base stage cryostat telemetry held at 12 mK across cooldown cycle ${num}.</p></article></body></html>`,
+    }
+  },
+)
+
+const SERVER_MODE_DOCS: MarbleDocumentFile[] = [
+  ...INITIAL_WORKSPACE_DOCS,
+  ...SERVER_MODE_EXTRA_DOCS,
+]
+
+interface RecordedServerSearchRequest {
+  method: string
+  url: string
+  body?: Record<string, unknown>
+}
+
+let recordedServerSearchCalls: RecordedServerSearchRequest[] = []
+
+function WorkspaceServerModeSearchHarness() {
+  const [ready, setReady] = useState(false)
+
+  useEffect(() => {
+    recordedServerSearchCalls = []
+    const index = buildClientSearchIndex({
+      docs: SERVER_MODE_DOCS,
+      folders: [],
+      chatThreads: [],
+    })
+    const originalFetch = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? input.url
+            : String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+
+      if (url.includes('/api/marble') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            folders: [],
+            docs: SERVER_MODE_DOCS,
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        )
+      }
+
+      if (url.includes('/api/drive-chat/threads') && method === 'GET') {
+        return new Response(JSON.stringify({ ok: true, threads: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+
+      if (url.includes('/api/ai/history') && method === 'GET') {
+        return new Response(JSON.stringify({ ok: true, threads: {} }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+
+      if (url.includes('/api/search')) {
+        if (method === 'POST' && typeof init?.body === 'string') {
+          const parsed = JSON.parse(init.body) as Record<string, unknown>
+          recordedServerSearchCalls.push({ method, url, body: parsed })
+          const res = index.search({
+            query: typeof parsed.query === 'string' ? parsed.query : '',
+            limit: typeof parsed.limit === 'number' ? parsed.limit : 8,
+            offset: typeof parsed.offset === 'number' ? parsed.offset : 0,
+            excludeKeys: Array.isArray(parsed.excludeKeys)
+              ? (parsed.excludeKeys as string[])
+              : undefined,
+          })
+          return new Response(JSON.stringify({ ok: true, ...res }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+
+        const parsedUrl = new URL(url, window.location.origin)
+        recordedServerSearchCalls.push({ method, url })
+        const res = index.search({
+          query: parsedUrl.searchParams.get('q') ?? '',
+          limit: Number(parsedUrl.searchParams.get('limit') ?? '8'),
+          offset: Number(parsedUrl.searchParams.get('offset') ?? '0'),
+        })
+        return new Response(JSON.stringify({ ok: true, ...res }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+
+      return originalFetch(input, init)
+    }
+    setReady(true)
+    return () => {
+      window.fetch = originalFetch
+    }
+  }, [])
+
+  if (!ready) return null
+  return (
+    <XDriveWorkspace
+      syncWithServer
+      initialTheme="dark"
+      initialNav="drive"
+      initialActiveTabId="home"
+      initialDocs={[]}
+      initialTemplates={PREDEFINED_MARBLE_TEMPLATES}
+      initialAiSidebarOpen={false}
+    />
+  )
+}
+
+/**
+ * Full `XDriveWorkspace` integration in server mode (`syncWithServer={true}`),
+ * verifying debounced `GET /api/search`, `POST /api/search` `excludeKeys`
+ * pagination, and opening the chosen hit document.
+ *
+ * @summary Server-mode workspace search debouncing and excludeKeys pagination
+ */
+export const WorkspaceServerModeSearch: Story = {
+  args: { ...Empty.args },
+  render: () => <WorkspaceServerModeSearchHarness />,
+  play: async ({ canvasElement }) => {
+    const user = userEvent.setup({ delay: null })
+    const body = within(document.body)
+    let workspace: HTMLElement | null = null
+    await waitFor(() => {
+      workspace = canvasElement.querySelector<HTMLElement>(
+        '[data-component="xdrive-workspace"]',
+      )
+      expect(workspace).not.toBeNull()
+    })
+
+    // Wait for initial server workspace hydration before opening the palette
+    await expect(
+      await within(workspace!).findByRole('link', { name: 'Cryostat Run 1' }),
+    ).toBeVisible()
+
+    await user.keyboard('{Control>}k{/Control}')
+    const dialog = await body.findByRole('dialog', { name: 'Command palette' })
+    await user.type(within(dialog).getByRole('combobox'), 'telemetry')
+
+    const group = await within(dialog).findByRole('group', {
+      name: 'Drive Search',
+    })
+    await expect(
+      await within(group).findByRole('option', { name: /Cryostat Run 10/i }),
+    ).toBeVisible()
+
+    const getCalls = recordedServerSearchCalls.filter(
+      (call) => call.method === 'GET',
+    )
+    expect(getCalls).toHaveLength(1)
+    expect(getCalls[0]?.url).toContain('q=telemetry')
+
+    const loadMore = within(group).getByRole('option', {
+      name: /Load more Drive results, Showing 8 of 10 matches/i,
+    })
+    await user.click(loadMore)
+
+    const remainingOption = await within(group).findByRole('option', {
+      name: /Cryostat Run 1,/i,
+    })
+    await expect(remainingOption).toBeVisible()
+
+    const postCalls = recordedServerSearchCalls.filter(
+      (call) => call.method === 'POST',
+    )
+    expect(postCalls).toHaveLength(1)
+    expect(Array.isArray(postCalls[0]?.body?.excludeKeys)).toBe(true)
+    expect((postCalls[0]?.body?.excludeKeys as string[]).length).toBe(8)
+
+    await user.click(remainingOption)
+    await expect(
+      await within(workspace!).findByText('cryostat-run-1.mrbl'),
+    ).toBeVisible()
   },
 }
