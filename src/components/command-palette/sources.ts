@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import {
   Clock,
   FilePlus2,
+  FileUp,
   Folder,
   FolderPlus,
   HardDrive,
@@ -71,6 +72,7 @@ export interface WorkspaceCommandSourceDeps {
   onCreateFromTemplate: (template: MarbleDocumentFile) => void
   onOpenNewTemplateModal: () => void
   onOpenNewAiAgentModal: () => void
+  onOpenImportModal?: () => void
   onCreateFolder: () => void
   onCreateWhiteboard: () => void
   onStartAiPrompt: (prompt?: string) => void
@@ -438,6 +440,28 @@ export function createCreateSource(
           onSelect: () => deps.onOpenNewAiAgentModal(),
         },
       ]
+
+      if (deps.onOpenImportModal) {
+        const openImport = deps.onOpenImportModal
+        items.push({
+          id: 'create:import-file',
+          label: 'Import PDF or Markdown…',
+          subtitle: 'Convert a .pdf or .md file into a new .mrbl document',
+          section: 'create',
+          icon: iconEl(FileUp),
+          keywords: [
+            'import',
+            'upload',
+            'pdf',
+            'markdown',
+            'md',
+            'file',
+            'document',
+            'convert',
+          ],
+          onSelect: () => openImport(),
+        })
+      }
 
       for (const tpl of starters) {
         if (tpl.category === 'whiteboard' && tpl.slug === 'whiteboard') {

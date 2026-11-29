@@ -5,6 +5,7 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  FileUp,
   Folder,
   FolderInput,
   FolderOpen,
@@ -420,16 +421,20 @@ export interface DriveBreadcrumbBarProps {
   ancestors: DriveFolder[]
   itemCount?: number
   folderCount?: number
+  importHref?: string
   onNavigateFolder?: (folderId: string | null) => void
   onCreateFolder?: () => void
+  onImportFile?: () => void
   onDropDocOnFolder?: (docId: string, folderId: string | null) => void
 }
 
 export function DriveBreadcrumbBar({
   rootLabel = 'My Drive',
   ancestors,
+  importHref = '?modal=import',
   onNavigateFolder,
   onCreateFolder,
+  onImportFile,
   onDropDocOnFolder,
 }: DriveBreadcrumbBarProps) {
   const [dropTargetId, setDropTargetId] = useState<string | 'root' | null>(null)
@@ -515,16 +520,28 @@ export function DriveBreadcrumbBar({
         })}
       </nav>
 
-      {onCreateFolder && (
-        <div className="flex shrink-0 items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onCreateFolder}
-            className="inline-flex h-7 items-center gap-1.5 rounded border border-[var(--xd-border)] bg-[var(--xd-canvas)] px-2.5 text-[12px] font-medium text-[var(--xd-ink)] transition-colors hover:border-[var(--xd-border-strong)] hover:bg-[var(--xd-surface-hover)]"
-          >
-            <FolderPlus className="h-3.5 w-3.5 text-[var(--xd-ink-secondary)]" />
-            <span>New folder</span>
-          </button>
+      {(onImportFile || onCreateFolder) && (
+        <div className="flex shrink-0 items-center gap-2">
+          {onImportFile && (
+            <WorkspaceLink
+              href={importHref}
+              onNavigate={onImportFile}
+              className="inline-flex h-7 items-center gap-1.5 rounded border border-[var(--xd-border)] bg-[var(--xd-canvas)] px-2.5 text-[12px] font-medium text-[var(--xd-ink)] transition-colors hover:border-[var(--xd-border-strong)] hover:bg-[var(--xd-surface-hover)]"
+            >
+              <FileUp className="h-3.5 w-3.5 text-[var(--xd-ink-secondary)]" />
+              <span>Import</span>
+            </WorkspaceLink>
+          )}
+          {onCreateFolder && (
+            <button
+              type="button"
+              onClick={onCreateFolder}
+              className="inline-flex h-7 items-center gap-1.5 rounded border border-[var(--xd-border)] bg-[var(--xd-canvas)] px-2.5 text-[12px] font-medium text-[var(--xd-ink)] transition-colors hover:border-[var(--xd-border-strong)] hover:bg-[var(--xd-surface-hover)]"
+            >
+              <FolderPlus className="h-3.5 w-3.5 text-[var(--xd-ink-secondary)]" />
+              <span>New folder</span>
+            </button>
+          )}
         </div>
       )}
     </div>

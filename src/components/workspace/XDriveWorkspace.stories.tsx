@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react'
 import type { ComponentProps } from 'react'
 import type { Meta, StoryObj } from '@storybook/tanstack-react'
+import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 import {
   INITIAL_WORKSPACE_DOCS,
   PREDEFINED_MARBLE_TEMPLATES,
   TEMPLATES_FOLDER_NAME,
   applyMarbleOpsClient,
+  countMarbleNodes,
 } from '#/lib/marble'
 import type { DriveChatThread } from '#/lib/ai/drive-chat-types'
 import type { DriveFolder, MarbleDocumentFile, MarbleOp } from '#/lib/types'
@@ -4199,5 +4201,321 @@ export const LocalHistoryReopenAndRestore: Story = {
         canvas.getByLabelText<HTMLTextAreaElement>('Marble HTML5 source').value,
       ).toContain('Updated Local Body'),
     )
+  },
+}
+
+/**
+ * End-to-end local-mode import of a Markdown file and a PDF file into `.mrbl` documents rendered in DocsApp.
+ *
+ * @summary Local-mode Markdown and PDF import inside XDriveWorkspace
+ */
+export const ImportMarkdownAndPdfLocalMode: Story = {
+  name: 'Import · Markdown & PDF (Local Mode)',
+  args: {
+    initialTheme: 'dark',
+    initialNav: 'drive',
+    initialActiveTabId: 'home',
+    initialDocs: INITIAL_WORKSPACE_DOCS,
+    syncWithServer: false,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+
+    // 1) Open Import dialog from the Drive breadcrumb bar
+    const importBtn = await canvas.findByRole('link', { name: /^Import$/i })
+    await userEvent.click(importBtn)
+
+    const dialog = await canvas.findByRole('dialog', {
+      name: 'Import PDF or Markdown',
+    })
+    const fileInput = within(dialog).getByLabelText<HTMLInputElement>(
+      'Choose a PDF or Markdown file',
+    )
+
+    const mdFile = new File(
+      [
+        '# Imported Lab Protocol\n\nVerify threshold scaling at distance seven.\n\n## Steps\n\n- Freeze decoder weights',
+      ],
+      'lab-protocol.md',
+      { type: 'text/markdown' },
+    )
+    await userEvent.upload(fileInput, mdFile)
+
+    await waitFor(() =>
+      expect(within(dialog).getByText('lab-protocol.md')).toBeVisible(),
+    )
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: /Import as \.mrbl/i }),
+    )
+
+    // New document opens in DocsApp with imported headings and content
+    const docBody = await canvas.findByRole('textbox', {
+      name: 'Document body',
+    })
+    await waitFor(() =>
+      expect(docBody).toHaveTextContent('Imported Lab Protocol'),
+    )
+    await expect(docBody).toHaveTextContent(
+      'Verify threshold scaling at distance seven.',
+    )
+
+    // 2) Return to My Drive and import a real pdf-lib PDF
+    await userEvent.click(canvas.getAllByRole('link', { name: 'My Drive' })[0])
+    const importBtn2 = await canvas.findByRole('link', { name: /^Import$/i })
+    await userEvent.click(importBtn2)
+
+    const dialog2 = await canvas.findByRole('dialog', {
+      name: 'Import PDF or Markdown',
+    })
+    const fileInput2 = within(dialog2).getByLabelText<HTMLInputElement>(
+      'Choose a PDF or Markdown file',
+    )
+
+    const pdfDoc = await PDFDocument.create()
+    pdfDoc.setTitle('Pulse Calibration Memo')
+    const font = await pdfDoc.embedFont(StandardFonts.Helvetica)
+    const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold)
+    const p1 = pdfDoc.addPage([612, 792])
+    p1.drawText('Pulse Calibration Memo', {
+      x: 54,
+      y: 736,
+      size: 20,
+      font: bold,
+    })
+    p1.drawText('Readout fidelity exceeded 99.4 percent.', {
+      x: 54,
+      y: 696,
+      size: 11,
+      font,
+    })
+    const pdfBytes = await pdfDoc.save()
+
+    await userEvent.upload(
+      fileInput2,
+      new File([new Uint8Array(pdfBytes)], 'pulse-calibration.pdf', {
+        type: 'application/pdf',
+      }),
+    )
+
+    await waitFor(
+      () => expect(within(dialog2).getByText(/1 page/i)).toBeVisible(),
+      { timeout: 10_000 },
+    )
+    await userEvent.click(
+      within(dialog2).getByRole('button', { name: /Import as \.mrbl/i }),
+    )
+
+    const pdfBody = await canvas.findByRole('textbox', {
+      name: 'Document body',
+    })
+    await waitFor(() =>
+      expect(pdfBody).toHaveTextContent('Pulse Calibration Memo'),
+    )
+    await expect(pdfBody).toHaveTextContent(
+      'Readout fidelity exceeded 99.4 percent.',
+    )
+  },
+}
+
+function ImportServerConfirmedHarness(
+  args: ComponentProps<typeof XDriveWorkspace>,
+) {
+  const [ready, setReady] = useState(false)
+
+  useEffect(() => {
+    let callCount = 0
+    const serverDocs: MarbleDocumentFile[] = []
+    const originalFetch = window.fetch.bind(window)
+
+    window.fetch = async (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? input.url
+            : String(input)
+      if (url.includes('/api/marble')) {
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (method === 'GET' && url.includes('action=workspace')) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              folders: [],
+              docs: serverDocs,
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            },
+          )
+        }
+        if (method === 'POST' && typeof init?.body === 'string') {
+          const payload = JSON.parse(init.body) as RecordedMarblePost
+          if (payload.action === 'diff' || payload.action === 'doctor') {
+            return new Response(JSON.stringify({ ok: false }), {
+              status: 404,
+              headers: { 'content-type': 'application/json' },
+            })
+          }
+          if (payload.action === 'import_document') {
+            callCount += 1
+            await new Promise((resolve) => setTimeout(resolve, 40))
+            if (callCount === 1) {
+              return new Response(
+                JSON.stringify({
+                  ok: false,
+                  error: 'Destination folder is unavailable',
+                }),
+                {
+                  status: 404,
+                  headers: { 'content-type': 'application/json' },
+                },
+              )
+            }
+            const title =
+              typeof payload.title === 'string' ? payload.title : 'Imported Doc'
+            const source =
+              typeof payload.source === 'string' ? payload.source : ''
+            const now = '2026-11-29T11:30:00.000Z'
+            const confirmedDoc: MarbleDocumentFile = {
+              id:
+                typeof payload.id === 'string'
+                  ? payload.id
+                  : 'doc-server-imported',
+              slug: 'confirmed-import-2',
+              fileName: 'confirmed-import-2.mrbl',
+              title,
+              description:
+                typeof payload.description === 'string'
+                  ? payload.description
+                  : '',
+              category: 'document',
+              isTemplate: false,
+              isEvergreen: false,
+              source,
+              nodeCount: countMarbleNodes(source),
+              byteSize: source.length,
+              version: 1,
+              syncState: 'saved',
+              createdAt: now,
+              updatedAt: now,
+              createdBy: { name: 'You', initials: 'YO' },
+              lastEditedBy: { name: 'You', initials: 'YO' },
+              starred: false,
+              pinned: false,
+              tags: ['imported', 'markdown'],
+              folder: 'My Drive',
+              folderId: null,
+              trashedAt: null,
+              share: {
+                isPublicLinkEnabled: false,
+                publicLinkUrl: 'https://xdrive.app/d/confirmed-import-2',
+                publicPermission: 'view_only',
+                allowDuplication: true,
+                sharedAiDailyLimit: 40,
+                sharedAiUsedToday: 0,
+                collaborators: [],
+              },
+              checkpoints: [],
+              intentHistory: [],
+            }
+            serverDocs.unshift(confirmedDoc)
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                folderPath: '',
+                relPath: confirmedDoc.fileName,
+                doc: confirmedDoc,
+              }),
+              {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              },
+            )
+          }
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+      }
+      return originalFetch(input, init)
+    }
+    setReady(true)
+    return () => {
+      window.fetch = originalFetch
+    }
+  }, [])
+
+  if (!ready) return null
+  return <XDriveWorkspace {...args} />
+}
+
+/**
+ * Verifies server-confirmed `import_document` mutation behavior: shows inline error without creating a phantom doc on failure, locks during in-flight import, and opens the confirmed deduplicated `.mrbl` on retry success.
+ *
+ * @summary Server-confirmed import flow and error handling
+ */
+export const ImportDocumentServerConfirmedAndErrorFlow: Story = {
+  name: 'Import · Server-Confirmed & Error Flow',
+  render: (args) => <ImportServerConfirmedHarness {...args} />,
+  args: {
+    initialTheme: 'dark',
+    initialNav: 'drive',
+    initialActiveTabId: 'home',
+    syncWithServer: true,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+
+    const importBtn = await canvas.findByRole('link', { name: /^Import$/i })
+    await userEvent.click(importBtn)
+
+    const dialog = await canvas.findByRole('dialog', {
+      name: 'Import PDF or Markdown',
+    })
+    const fileInput = within(dialog).getByLabelText<HTMLInputElement>(
+      'Choose a PDF or Markdown file',
+    )
+
+    await userEvent.upload(
+      fileInput,
+      new File(
+        ['# Confirmed Import\n\nServer verified body.'],
+        'confirmed-import.md',
+        { type: 'text/markdown' },
+      ),
+    )
+    await waitFor(() =>
+      expect(within(dialog).getByText('confirmed-import.md')).toBeVisible(),
+    )
+
+    // 1) First attempt returns 404 from server -> stays open with error alert and no phantom doc
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: /Import as \.mrbl/i }),
+    )
+    await waitFor(() =>
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'Destination folder is unavailable',
+      ),
+    )
+
+    // 2) Retry succeeds with server-deduplicated slug confirmed-import-2.mrbl
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: /Import as \.mrbl/i }),
+    )
+    await waitFor(() =>
+      expect(
+        within(dialog).getByRole('button', { name: /Importing…/i }),
+      ).toBeDisabled(),
+    )
+
+    const docBody = await canvas.findByRole('textbox', {
+      name: 'Document body',
+    })
+    await waitFor(() =>
+      expect(docBody).toHaveTextContent('Server verified body.'),
+    )
+    await expect(canvas.getByText('confirmed-import-2.mrbl')).toBeVisible()
   },
 }

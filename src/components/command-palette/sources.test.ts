@@ -85,6 +85,7 @@ function makeDeps(
     onCreateFromTemplate: vi.fn(),
     onOpenNewTemplateModal: vi.fn(),
     onOpenNewAiAgentModal: vi.fn(),
+    onOpenImportModal: vi.fn(),
     onCreateFolder: vi.fn(),
     onCreateWhiteboard: vi.fn(),
     onStartAiPrompt: vi.fn(),
@@ -199,5 +200,34 @@ describe('createBuiltinCommandSources', () => {
     expect(themeItem?.item.label).toBe('Switch to dark theme')
     await themeItem!.item.onSelect()
     expect(onToggleTheme).toHaveBeenCalledTimes(1)
+  })
+
+  it('surfaces Import PDF or Markdown in Create source when onOpenImportModal is wired', async () => {
+    const onOpenImportModal = vi.fn()
+    const deps = makeDeps({ onOpenImportModal })
+    const sources = createBuiltinCommandSources(deps)
+
+    const importQuery = await executeCommandSources(
+      sources,
+      'import',
+      makeCtx(),
+      { onUpdate: () => {} },
+    )
+    const importItem = importQuery.items.find(
+      (entry) => entry.item.id === 'create:import-file',
+    )
+    expect(importItem).toBeDefined()
+    expect(importItem?.item.label).toBe('Import PDF or Markdown…')
+
+    const pdfQuery = await executeCommandSources(sources, 'pdf', makeCtx(), {
+      onUpdate: () => {},
+    })
+    const pdfHit = pdfQuery.items.find(
+      (entry) => entry.item.id === 'create:import-file',
+    )
+    expect(pdfHit).toBeDefined()
+
+    await pdfHit!.item.onSelect()
+    expect(onOpenImportModal).toHaveBeenCalledTimes(1)
   })
 })

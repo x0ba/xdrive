@@ -22,6 +22,7 @@ import {
   deleteFolderOnDisk,
   emptyTrashOnDisk,
   getTrashDir,
+  importDocumentOnDisk,
   isEnoent,
   listDriveSummary,
   listTemplatesOnDisk,
@@ -593,6 +594,33 @@ export async function POST({ request }: { request: Request }) {
         }),
       )
     }
+    if (action === 'import_document') {
+      if (typeof body.title !== 'string' || typeof body.source !== 'string') {
+        fail(400, 'import_document requires title and source strings')
+      }
+      const folderPath =
+        body.folderPath === null ? '' : optionalString(body.folderPath)
+      const result = await importDocumentOnDisk({
+        title: body.title,
+        source: body.source,
+        description: optionalString(body.description),
+        folderPath,
+        category: optionalString(body.category) as
+          MarbleAppCategory | undefined,
+        tags: Array.isArray(body.tags)
+          ? body.tags.filter((t): t is string => typeof t === 'string')
+          : undefined,
+        id: optionalString(body.id),
+        slug: optionalString(body.slug),
+        createdBy: body.createdBy as
+          MarbleDocumentFile['createdBy'] | undefined,
+        nodeCountOf,
+      })
+      return json({
+        ...result,
+        doctor: doctorHealth(result.doc.fileName, result.doc.source),
+      })
+    }
     if (action === 'rename_document') {
       if (typeof body.slug !== 'string' || typeof body.title !== 'string') {
         fail(400, 'rename_document requires slug and title strings')
@@ -695,7 +723,7 @@ export async function POST({ request }: { request: Request }) {
       {
         ok: false,
         error:
-          'Expected action save, apply_ops, create_folder, rename_folder, delete_folder, move_document, update_document_meta, save_as_template, rename_document, update_settings, trash, restore, delete, empty_trash, purge_expired, doctor, or diff',
+          'Expected action save, apply_ops, create_folder, rename_folder, delete_folder, move_document, update_document_meta, save_as_template, import_document, rename_document, update_settings, trash, restore, delete, empty_trash, purge_expired, doctor, or diff',
       },
       400,
     )

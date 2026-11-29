@@ -42,11 +42,11 @@ All search params are validated with Zod v4 via TanStack Router `validateSearch`
 
 ### Global Workspace Search Params (inherited by every route under `_workspace`)
 
-| Param      | Type / Allowed Values                      | Default (omitted)           | Meaning                                                                                                                                                                    |
-| ---------- | ------------------------------------------ | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ai`       | `'chat' \| 'ops' \| 'history'`             | `undefined` (closed)        | Opens the right-hand AI Collaborator sidebar (`CursorAISidebar`) to the specified tab (`Chat`, `Diff`, or `History`). Works on any document or workspace view.             |
-| `modal`    | `'new-agent' \| 'new-template' \| 'share'` | `undefined` (none)          | Opens a destination modal: `new-agent` (**New > Build with AI agent**), `new-template` (**New > New from template**), or `share` (**Share document**).                     |
-| `shareDoc` | `string` (document ID)                     | active `$docId` on `/d/...` | Target document ID when `modal=share` is opened from a non-document route (e.g. `/drive?modal=share&shareDoc=ws-qec-threshold`). Omitted on `/d/$docId/$slug?modal=share`. |
+| Param      | Type / Allowed Values                                  | Default (omitted)           | Meaning                                                                                                                                                                                             |
+| ---------- | ------------------------------------------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ai`       | `'chat' \| 'ops' \| 'history'`                         | `undefined` (closed)        | Opens the right-hand AI Collaborator sidebar (`CursorAISidebar`) to the specified tab (`Chat`, `Diff`, or `History`). Works on any document or workspace view.                                      |
+| `modal`    | `'new-agent' \| 'new-template' \| 'import' \| 'share'` | `undefined` (none)          | Opens a destination modal: `new-agent` (**New > Build with AI agent**), `new-template` (**New > New from template**), `import` (**New > Import PDF or Markdown**), or `share` (**Share document**). |
+| `shareDoc` | `string` (document ID)                                 | active `$docId` on `/d/...` | Target document ID when `modal=share` is opened from a non-document route (e.g. `/drive?modal=share&shareDoc=ws-qec-threshold`). Omitted on `/d/$docId/$slug?modal=share`.                          |
 
 ### Drive / Folder / Starred Search Params (`/drive`, `/f/$folderId/$slug`, `/starred`)
 

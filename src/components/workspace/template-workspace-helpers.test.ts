@@ -11,6 +11,7 @@ import {
 } from '#/lib/marble'
 import type { DriveFolder, MarbleDocumentFile } from '#/lib/types'
 import {
+  applyServerImportDocumentReply,
   applyServerRenameDocumentReply,
   applyServerRestoreDocumentReply,
   applyServerSaveAsTemplateReply,
@@ -946,5 +947,92 @@ describe('pending document lifecycle gate', () => {
         writeStillPending: false,
       }),
     ).toBe('retrying')
+  })
+
+  it('applies server-confirmed import_document replies across root, nested, and Templates folders', () => {
+    const folders: DriveFolder[] = [
+      {
+        id: 'folder-papers',
+        name: 'Papers',
+        parentId: null,
+        color: 'default',
+        createdAt: '2026-11-20T00:00:00.000Z',
+        updatedAt: '2026-11-20T00:00:00.000Z',
+      },
+      {
+        id: 'folder-qec',
+        name: 'Surface Codes',
+        parentId: 'folder-papers',
+        color: 'accent',
+        createdAt: '2026-11-20T00:00:00.000Z',
+        updatedAt: '2026-11-20T00:00:00.000Z',
+      },
+      {
+        id: TEMPLATES_FOLDER_ID,
+        name: TEMPLATES_FOLDER_NAME,
+        parentId: null,
+        color: 'accent',
+        isTemplatesFolder: true,
+        createdAt: '2026-11-20T00:00:00.000Z',
+        updatedAt: '2026-11-20T00:00:00.000Z',
+      },
+    ]
+    const existing = makeDoc({ id: 'doc-existing', slug: 'existing' })
+
+    const rootApplied = applyServerImportDocumentReply(folders, [existing], {
+      folderPath: '',
+      doc: makeDoc({
+        id: 'doc-imported-root',
+        slug: 'root-import',
+        title: 'Root Import',
+        folderId: null,
+        folder: 'My Drive',
+        syncState: 'saving',
+      }),
+    })
+    expect(rootApplied.doc?.syncState).toBe('saved')
+    expect(rootApplied.doc?.isTemplate).toBe(false)
+    expect(rootApplied.doc?.folder).toBe('My Drive')
+    expect(rootApplied.docs.map((d) => d.id)).toEqual([
+      'doc-imported-root',
+      'doc-existing',
+    ])
+
+    // Resolves nested folder by folderPath when server folderId differs or is omitted
+    const nestedApplied = applyServerImportDocumentReply(
+      folders,
+      rootApplied.docs,
+      {
+        folderPath: 'Papers/Surface Codes',
+        doc: makeDoc({
+          id: 'doc-imported-nested',
+          slug: 'nested-import',
+          title: 'Nested Import',
+          folderId: 'server-mismatch-id',
+          folder: 'Surface Codes',
+        }),
+      },
+    )
+    expect(nestedApplied.doc?.folderId).toBe('folder-qec')
+    expect(nestedApplied.doc?.isTemplate).toBe(false)
+
+    // Derives isTemplate: true when placed under Templates and upserts idempotently
+    const tplApplied = applyServerImportDocumentReply(
+      folders,
+      nestedApplied.docs,
+      {
+        folderPath: TEMPLATES_FOLDER_NAME,
+        doc: makeDoc({
+          id: 'doc-imported-nested',
+          slug: 'nested-import',
+          title: 'Template Import',
+          folderId: TEMPLATES_FOLDER_ID,
+          folder: TEMPLATES_FOLDER_NAME,
+          isTemplate: false,
+        }),
+      },
+    )
+    expect(tplApplied.doc?.isTemplate).toBe(true)
+    expect(tplApplied.docs).toHaveLength(3)
   })
 })

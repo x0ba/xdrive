@@ -106,3 +106,32 @@ export {
   restoreLocalVersion,
 } from './local-version-history'
 export type { LocalDocVersionHistory } from './local-version-history'
+
+export {
+  MAX_IMPORTED_MARBLE_BYTES,
+  MAX_IMPORTED_TEXT_CHARS,
+  MAX_MARKDOWN_IMPORT_BYTES,
+  MAX_PDF_IMPORT_BYTES,
+  MAX_PDF_IMPORT_PAGES,
+  MarbleImportError,
+  SUPPORTED_IMPORT_EXTENSIONS,
+  createImportedDocumentFile,
+  detectImportFormat,
+  extractPdfStructuredBlocks,
+  importFileToMarbleDraft,
+  importMarkdownToMarble,
+  importPdfToMarble,
+  retitleImportedMarbleDraft,
+  stripExtensionToTitle,
+} from './import-document'
+export type {
+  CreateImportedDocumentOptions,
+  ImportDocumentOptions,
+  ImportedMarbleDraft,
+  ImportedMarbleStats,
+  MarbleImportErrorCode,
+  MarbleImportFormat,
+  PdfExtractedBlock,
+  PdfRawPageInput,
+  PdfRawTextItem,
+} from './import-document'
