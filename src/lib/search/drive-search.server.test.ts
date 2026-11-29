@@ -545,4 +545,141 @@ describe('drive-search.server', () => {
     const manualRebuild = await rebuildDriveSearchIndex()
     expect(manualRebuild.indexedCount).toBeGreaterThanOrEqual(2)
   })
+
+  it('supports excludeKeys pagination across rank shifts on GET and POST /api/search', async () => {
+    await saveDocumentToDisk({
+      slug: 'alpha-top',
+      folderPath: '',
+      source: makeHtmlDoc('Quantum', 'quantum pagination anchor alpha'),
+      meta: { id: 'doc-page-01', title: 'Quantum' },
+    })
+    await saveDocumentToDisk({
+      slug: 'beta-mid',
+      folderPath: '',
+      source: makeHtmlDoc('Report B', 'quantum pagination mid beta'),
+      meta: { id: 'doc-page-02', title: 'Report B' },
+    })
+    await saveDocumentToDisk({
+      slug: 'gamma-mid',
+      folderPath: '',
+      source: makeHtmlDoc('Report C', 'quantum pagination mid gamma'),
+      meta: { id: 'doc-page-03', title: 'Report C' },
+    })
+    await saveDocumentToDisk({
+      slug: 'delta-rise',
+      folderPath: '',
+      source: makeHtmlDoc('Report D', 'quantum pagination later delta'),
+      meta: { id: 'doc-page-04', title: 'Report D' },
+    })
+    await saveDocumentToDisk({
+      slug: 'epsilon-tail',
+      folderPath: '',
+      source: makeHtmlDoc('Report E', 'quantum pagination tail epsilon'),
+      meta: { id: 'doc-page-05', title: 'Report E' },
+    })
+
+    const page1Res = await searchGet({
+      request: new Request('http://local/api/search?q=quantum&limit=2'),
+    })
+    expect(page1Res.status).toBe(200)
+    const page1Body = (await page1Res.json()) as {
+      ok: boolean
+      total: number
+      hasMore: boolean
+      results: Array<{ id: string; type: string }>
+    }
+    expect(page1Body.ok).toBe(true)
+    expect(page1Body.total).toBe(5)
+    expect(page1Body.hasMore).toBe(true)
+    expect(page1Body.results).toHaveLength(2)
+    expect(page1Body.results[0].id).toBe('doc-page-01')
+
+    const seenKeys = page1Body.results.map((r) => `${r.type}:${r.id}`)
+
+    // Demote doc-page-01 to last rank and promote doc-page-04 to rank #1.
+    await updateDocumentMetaOnDisk({
+      slug: 'alpha-top',
+      folderPath: '',
+      meta: { title: 'Archive Z' },
+    })
+    await saveDocumentToDisk({
+      slug: 'alpha-top',
+      folderPath: '',
+      source: makeHtmlDoc('Archive Z', 'quantum'),
+    })
+    await updateDocumentMetaOnDisk({
+      slug: 'delta-rise',
+      folderPath: '',
+      meta: { title: 'Quantum' },
+    })
+    await saveDocumentToDisk({
+      slug: 'delta-rise',
+      folderPath: '',
+      source: makeHtmlDoc('Quantum', 'quantum promoted anchor delta'),
+    })
+
+    const page2Res = await searchPost({
+      request: new Request('http://local/api/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          query: 'quantum',
+          limit: 2,
+          excludeKeys: seenKeys,
+        }),
+      }),
+    })
+    expect(page2Res.status).toBe(200)
+    const page2Body = (await page2Res.json()) as {
+      ok: boolean
+      total: number
+      hasMore: boolean
+      results: Array<{ id: string; type: string }>
+    }
+    expect(page2Body.ok).toBe(true)
+    expect(page2Body.total).toBe(5)
+    expect(page2Body.hasMore).toBe(true)
+    expect(page2Body.results).toHaveLength(2)
+    expect(page2Body.results[0].id).toBe('doc-page-04')
+    for (const item of page2Body.results) {
+      expect(seenKeys).not.toContain(`${item.type}:${item.id}`)
+    }
+
+    const nextSeenKeys = [
+      ...seenKeys,
+      ...page2Body.results.map((r) => `${r.type}:${r.id}`),
+    ]
+
+    // Also verify GET /api/search?excludeKeys=... on the final page.
+    const page3Res = await searchGet({
+      request: new Request(
+        `http://local/api/search?q=quantum&limit=2&excludeKeys=${encodeURIComponent(nextSeenKeys.join(','))}`,
+      ),
+    })
+    expect(page3Res.status).toBe(200)
+    const page3Body = (await page3Res.json()) as {
+      ok: boolean
+      total: number
+      hasMore: boolean
+      results: Array<{ id: string; type: string }>
+    }
+    expect(page3Body.ok).toBe(true)
+    expect(page3Body.hasMore).toBe(false)
+    expect(page3Body.results).toHaveLength(1)
+
+    const allIds = [
+      ...page1Body.results,
+      ...page2Body.results,
+      ...page3Body.results,
+    ].map((r) => r.id)
+    expect(new Set(allIds)).toEqual(
+      new Set([
+        'doc-page-01',
+        'doc-page-02',
+        'doc-page-03',
+        'doc-page-04',
+        'doc-page-05',
+      ]),
+    )
+  })
 })

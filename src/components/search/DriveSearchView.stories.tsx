@@ -569,3 +569,155 @@ export const PaginationLoadMore: Story = {
     expect(canvas.queryByRole('button', { name: /Load more/i })).toBeNull()
   },
 }
+
+const RANK_SHIFT_DOCS: MarbleDocumentFile[] = Array.from(
+  { length: 12 },
+  (_, idx) => {
+    const num = String(idx + 1).padStart(2, '0')
+    const timestamp = new Date(
+      Date.UTC(2026, 10, 28, 12, 0, 20 - idx),
+    ).toISOString()
+    return {
+      id: `doc-shift-${num}`,
+      slug: `shift-note-${num}`,
+      fileName: `shift-note-${num}.mrbl`,
+      title: idx === 0 ? 'Lattice' : `Quantum Note ${num}`,
+      description: `Rank-shift test note ${num}.`,
+      category: 'document',
+      isTemplate: false,
+      source: `<!doctype html><html><body><p data-marble-id="p1">Uniform lattice telemetry sample ${num}.</p></body></html>`,
+      nodeCount: 1,
+      byteSize: 180,
+      version: 1,
+      syncState: 'saved',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      createdBy: { name: 'You', initials: 'YO' },
+      lastEditedBy: { name: 'You', initials: 'YO' },
+      starred: false,
+      pinned: false,
+      tags: ['qec'],
+      folder: 'My Drive',
+      folderId: null,
+      trashedAt: null,
+      share: DEFAULT_SHARE,
+      checkpoints: [],
+      intentHistory: [],
+    }
+  },
+)
+
+function RankShiftSearchHarness() {
+  const [query, setQuery] = useState('lattice')
+  const [typeFilter, setTypeFilter] = useState<SearchFilterType>('all')
+  const [includeTrash, setIncludeTrash] = useState(false)
+  const [shifted, setShifted] = useState(false)
+
+  const index = useMemo(() => {
+    const updatedDocs = shifted
+      ? RANK_SHIFT_DOCS.map((doc) => {
+          if (doc.id === 'doc-shift-01') {
+            return {
+              ...doc,
+              title: 'Quantum Note 01',
+              source:
+                '<!doctype html><html><body><p data-marble-id="p1">lattice</p></body></html>',
+              updatedAt: '2026-11-01T00:00:00.000Z',
+            }
+          }
+          if (doc.id === 'doc-shift-11') {
+            return {
+              ...doc,
+              title: 'Lattice Promoted',
+              updatedAt: '2026-11-29T00:00:00.000Z',
+            }
+          }
+          return doc
+        })
+      : RANK_SHIFT_DOCS
+
+    return buildClientSearchIndex({
+      docs: updatedDocs,
+      folders: [],
+      chatThreads: [],
+    })
+  }, [shifted])
+
+  return (
+    <div className="min-h-screen bg-[var(--xd-canvas)] text-[var(--xd-ink)]">
+      <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2 px-6 pt-4">
+        <button
+          type="button"
+          onClick={() => setShifted(true)}
+          disabled={shifted}
+          className="rounded border border-[var(--xd-border)] px-2.5 py-1 text-[11.5px] text-[var(--xd-ink-secondary)] hover:bg-[var(--xd-surface-hover)] disabled:opacity-50"
+        >
+          {shifted ? 'Rankings shifted' : 'Shift rankings'}
+        </button>
+      </div>
+      <DriveSearchView
+        query={query}
+        typeFilter={typeFilter}
+        includeTrash={includeTrash}
+        onQueryChange={setQuery}
+        onTypeFilterChange={setTypeFilter}
+        onIncludeTrashChange={setIncludeTrash}
+        searchFn={async (options) => index.search(options)}
+        onOpenResult={() => {}}
+        debounceMs={0}
+        pageSize={5}
+        initialIndexedCount={index.size}
+      />
+    </div>
+  )
+}
+
+export const PaginationStableAcrossRankShifts: Story = {
+  args: {
+    ...WithResults.args,
+    query: 'lattice',
+  },
+  render: () => <RankShiftSearchHarness />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await waitFor(() => {
+      expect(canvas.getByText('Showing 5 of 12 results')).toBeVisible()
+    })
+
+    const list = canvas.getByRole('list', { name: 'Search results' })
+    await expect(within(list).getAllByRole('listitem')).toHaveLength(5)
+    await expect(
+      canvas.getByRole('link', { name: /Lattice/i }),
+    ).toHaveAttribute('href', '/d/doc-shift-01/shift-note-01')
+
+    // Shift rankings: demote doc-01 to last and promote unseen doc-11 to rank #1.
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Shift rankings' }),
+    )
+
+    // Load page 2 -> should include promoted doc-11 and skip neither page boundary nor demoted doc-01.
+    await userEvent.click(canvas.getByRole('button', { name: /Load more/i }))
+    await waitFor(() => {
+      expect(within(list).getAllByRole('listitem')).toHaveLength(10)
+    })
+    await expect(
+      canvas.getByRole('link', { name: /Lattice Promoted/i }),
+    ).toHaveAttribute('href', '/d/doc-shift-11/shift-note-11')
+
+    // Load page 3 -> all 12 unique items rendered, Load more disappears.
+    await userEvent.click(canvas.getByRole('button', { name: /Load more/i }))
+    await waitFor(() => {
+      expect(within(list).getAllByRole('listitem')).toHaveLength(12)
+    })
+    expect(canvas.queryByRole('button', { name: /Load more/i })).toBeNull()
+
+    const hrefs = Array.from(list.querySelectorAll('a')).map((a) =>
+      a.getAttribute('href'),
+    )
+    expect(new Set(hrefs).size).toBe(12)
+    for (let i = 1; i <= 12; i += 1) {
+      const num = String(i).padStart(2, '0')
+      expect(hrefs).toContain(`/d/doc-shift-${num}/shift-note-${num}`)
+    }
+  },
+}

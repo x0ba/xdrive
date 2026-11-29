@@ -1,6 +1,7 @@
 export {
   SEARCH_ITEM_TYPES,
   normalizeSearchType,
+  searchResultKey,
   type IndexableItem,
   type SearchDriveCounts,
   type SearchDriveOptions,

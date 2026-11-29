@@ -1,5 +1,12 @@
+import { useRef, useState } from 'react'
 import type { Meta, StoryObj } from '@storybook/tanstack-react'
-import { expect, fn, userEvent, within } from 'storybook/test'
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
+import {
+  createLocalNamedVersion,
+  getLocalVersionDetail,
+  restoreLocalVersion,
+} from '#/lib/marble/local-version-history'
+import type { LocalDocVersionHistory } from '#/lib/marble/local-version-history'
 import type {
   DocumentVersionDetail,
   DocumentVersionSummary,
@@ -281,5 +288,163 @@ export const ClearsErrorOnCachedSwitch: Story = {
     expect(
       canvas.getByRole('tablist', { name: 'Version comparison view' }),
     ).toBeVisible()
+  },
+}
+
+function LocalReopenAndRestoreHarness() {
+  const [open, setOpen] = useState(true)
+  const [source, setSource] = useState(SRC_V1)
+  const [history, setHistory] = useState<LocalDocVersionHistory>({
+    versions: [],
+    detailsById: {},
+  })
+  const historyRef = useRef(history)
+  historyRef.current = history
+
+  const doc = {
+    id: 'doc-lab-notes',
+    slug: 'lab-notes',
+    title: 'Lab Notes',
+    category: 'notebook' as const,
+    trashedAt: null,
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center gap-2 border-b border-[var(--xd-border)] bg-[var(--xd-rail)] px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setOpen((prev) => !prev)}
+          className="rounded border border-[var(--xd-border)] bg-[var(--xd-canvas)] px-2.5 py-1 text-[12px]"
+        >
+          {open ? 'Hide history' : 'Show history'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSource(SRC_CURRENT)}
+          className="rounded border border-[var(--xd-border)] bg-[var(--xd-canvas)] px-2.5 py-1 text-[12px]"
+        >
+          Apply local edit
+        </button>
+        <span data-testid="local-source-state" className="text-[11px]">
+          {source.includes('Sparse Blossom v2') ? 'edited' : 'baseline'}
+        </span>
+      </div>
+
+      {open && (
+        <VersionHistoryPanel
+          key={doc.id}
+          docId={doc.id}
+          fileName="lab-notes.mrbl"
+          title={doc.title}
+          currentSource={source}
+          versions={history.versions}
+          initialLoadedVersions={history.detailsById}
+          onLoadVersion={async (_docId, versionId) => {
+            const detail = getLocalVersionDetail(historyRef.current, versionId)
+            if (!detail) {
+              throw new Error('Snapshot missing from local history')
+            }
+            return detail
+          }}
+          onCreateNamedVersion={async (label) => {
+            const result = createLocalNamedVersion({
+              doc,
+              source,
+              label,
+              author: 'You',
+              existing: historyRef.current,
+            })
+            historyRef.current = result.next
+            setHistory(result.next)
+            return result.next.versions
+          }}
+          onRestoreVersion={async (version) => {
+            const restored = restoreLocalVersion({
+              doc,
+              currentSource: source,
+              versionId: version.id,
+              author: 'You',
+              existing: historyRef.current,
+            })
+            historyRef.current = restored.next
+            setHistory(restored.next)
+            setSource(restored.restoredSource)
+            setOpen(false)
+          }}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+/**
+ * Local mode preserves named snapshot details across panel close/reopen and restores content with a pre-restore backup.
+ *
+ * @summary Local reopen and restore workflow
+ */
+export const LocalReopenAndRestore: Story = {
+  render: () => <LocalReopenAndRestoreHarness />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+
+    await userEvent.click(
+      canvas.getAllByRole('button', { name: 'Name current version' })[0],
+    )
+    await userEvent.type(canvas.getByLabelText('Version label'), 'Checkpoint 1')
+    await userEvent.click(canvas.getByRole('button', { name: 'Save' }))
+
+    await canvas.findByText(
+      'This snapshot matches the current document byte-for-byte.',
+    )
+    expect(
+      canvas.queryByText(
+        /Select a version from the timeline to compare it with the current document/i,
+      ),
+    ).toBeNull()
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Hide history' }))
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Apply local edit' }),
+    )
+    expect(canvas.getByTestId('local-source-state')).toHaveTextContent('edited')
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Show history' }))
+    const checkpointMatches = await canvas.findAllByText('Checkpoint 1')
+    expect(checkpointMatches.length).toBeGreaterThanOrEqual(1)
+    expect(
+      canvas.queryByText(
+        /Select a version from the timeline to compare it with the current document/i,
+      ),
+    ).toBeNull()
+    await expect(
+      canvas.getByRole('tablist', { name: 'Version comparison view' }),
+    ).toBeVisible()
+
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Restore this version' }),
+    )
+    await canvas.findByRole('dialog', { name: 'Restore this version?' })
+    await userEvent.click(
+      canvas.getByRole('button', { name: 'Restore version' }),
+    )
+
+    await waitFor(() => {
+      expect(canvas.getByTestId('local-source-state')).toHaveTextContent(
+        'baseline',
+      )
+    })
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Show history' }))
+    const preRestoreMatches = await canvas.findAllByText(
+      'Before restoring "Checkpoint 1"',
+    )
+    expect(preRestoreMatches.length).toBeGreaterThanOrEqual(1)
+    expect(
+      canvas.queryByText(
+        /Select a version from the timeline to compare it with the current document/i,
+      ),
+    ).toBeNull()
   },
 }

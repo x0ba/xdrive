@@ -15,6 +15,7 @@ import {
 } from '#/components/design-system/NavigationShell'
 import { WorkspaceLink } from '#/components/routing/WorkspaceLink'
 import { searchHref } from '#/lib/routing'
+import { searchResultKey } from '#/lib/search/types'
 import type {
   SearchDriveOptions,
   SearchDriveResponse,
@@ -320,9 +321,20 @@ export function DriveSearchView({
     inputRef.current?.focus()
   }
 
+  const counts =
+    response && response.query.trim() === trimmedQuery ? response.counts : null
+  const results = response?.results ?? []
+  const hasMore = Boolean(
+    response &&
+    !loading &&
+    (typeof response.hasMore === 'boolean'
+      ? response.hasMore
+      : results.length < response.total),
+  )
+  const indexedTotal = response?.indexedCount ?? initialIndexedCount
+
   const handleLoadMore = () => {
-    if (!trimmedQuery || loading || loadingMore || !response) return
-    if (response.results.length >= response.total) return
+    if (!trimmedQuery || loading || loadingMore || !response || !hasMore) return
 
     loadMoreAbortRef.current?.abort()
     const controller = new AbortController()
@@ -337,7 +349,8 @@ export function DriveSearchView({
           types: typeFilter === 'all' ? undefined : [typeFilter],
           includeTrash,
           limit: effectivePageSize,
-          offset: response.results.length,
+          offset: 0,
+          excludeKeys: response.results.map(searchResultKey),
         },
         controller.signal,
       )
@@ -345,21 +358,25 @@ export function DriveSearchView({
         if (controller.signal.aborted) return
         setResponse((prev) => {
           if (!prev) return nextPage
-          const seen = new Set(
-            prev.results.map((item) => `${item.type}:${item.id}`),
-          )
-          const appended = nextPage.results.filter(
-            (item) => !seen.has(`${item.type}:${item.id}`),
-          )
+          const seen = new Set(prev.results.map(searchResultKey))
+          const appended: SearchResultItem[] = []
+          for (const item of nextPage.results) {
+            const key = searchResultKey(item)
+            if (seen.has(key)) continue
+            seen.add(key)
+            appended.push(item)
+          }
           const mergedResults = [...prev.results, ...appended]
-          const nextTotal =
-            nextPage.results.length === 0
-              ? Math.min(nextPage.total, mergedResults.length)
-              : nextPage.total
+          const nextHasMore =
+            appended.length === 0
+              ? false
+              : typeof nextPage.hasMore === 'boolean'
+                ? nextPage.hasMore
+                : mergedResults.length < nextPage.total
           return {
             ...nextPage,
-            total: nextTotal,
             results: mergedResults,
+            hasMore: nextHasMore,
           }
         })
         setLoadingMore(false)
@@ -386,14 +403,6 @@ export function DriveSearchView({
         }
       })
   }
-
-  const counts =
-    response && response.query.trim() === trimmedQuery ? response.counts : null
-  const results = response?.results ?? []
-  const hasMore = Boolean(
-    response && !loading && results.length < response.total,
-  )
-  const indexedTotal = response?.indexedCount ?? initialIndexedCount
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-6 py-6">
@@ -700,7 +709,9 @@ export function DriveSearchView({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--xd-border)] bg-[var(--xd-rail)]/35 px-4 py-2.5">
               <div className="flex flex-col gap-0.5">
                 <span className="xd-tabular text-[12px] text-[var(--xd-ink-muted)]">
-                  Showing {results.length} of {response.total} results
+                  {results.length < response.total
+                    ? `Showing ${results.length} of ${response.total} results`
+                    : `Showing ${results.length} results · more available`}
                 </span>
                 {loadMoreError && (
                   <span

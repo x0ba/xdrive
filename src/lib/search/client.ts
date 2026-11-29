@@ -27,29 +27,65 @@ export async function fetchDriveSearch(
   options: SearchDriveOptions,
   init?: { signal?: AbortSignal },
 ): Promise<SearchDriveResponse> {
-  const params = new URLSearchParams()
-  params.set('q', options.query)
-  if (options.types && options.types.length > 0) {
-    params.set('types', options.types.join(','))
-  }
-  if (options.includeTrash) {
-    params.set('includeTrash', '1')
-  }
-  if (typeof options.limit === 'number' && Number.isFinite(options.limit)) {
-    params.set('limit', String(options.limit))
-  }
-  if (typeof options.offset === 'number' && Number.isFinite(options.offset)) {
-    params.set('offset', String(options.offset))
-  }
+  const excludeKeys = options.excludeKeys
+    ?.map((key) => key.trim())
+    .filter(Boolean)
+  const usePost = Boolean(excludeKeys && excludeKeys.length > 0)
 
   let response: Response
   try {
-    response = await fetch(`/api/search?${params.toString()}`, {
-      method: 'GET',
-      headers: { accept: 'application/json' },
-      cache: 'no-store',
-      signal: init?.signal,
-    })
+    if (usePost) {
+      response = await fetch('/api/search', {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/json',
+        },
+        cache: 'no-store',
+        signal: init?.signal,
+        body: JSON.stringify({
+          query: options.query,
+          ...(options.types && options.types.length > 0
+            ? { types: options.types }
+            : {}),
+          ...(options.includeTrash ? { includeTrash: true } : {}),
+          ...(typeof options.limit === 'number' &&
+          Number.isFinite(options.limit)
+            ? { limit: options.limit }
+            : {}),
+          ...(typeof options.offset === 'number' &&
+          Number.isFinite(options.offset)
+            ? { offset: options.offset }
+            : {}),
+          excludeKeys,
+        }),
+      })
+    } else {
+      const params = new URLSearchParams()
+      params.set('q', options.query)
+      if (options.types && options.types.length > 0) {
+        params.set('types', options.types.join(','))
+      }
+      if (options.includeTrash) {
+        params.set('includeTrash', '1')
+      }
+      if (typeof options.limit === 'number' && Number.isFinite(options.limit)) {
+        params.set('limit', String(options.limit))
+      }
+      if (
+        typeof options.offset === 'number' &&
+        Number.isFinite(options.offset)
+      ) {
+        params.set('offset', String(options.offset))
+      }
+
+      response = await fetch(`/api/search?${params.toString()}`, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        cache: 'no-store',
+        signal: init?.signal,
+      })
+    }
   } catch (error) {
     if (
       error &&
@@ -115,6 +151,7 @@ export async function fetchDriveSearch(
     terms: rec.terms,
     results: rec.results,
     total: rec.total,
+    ...(typeof rec.hasMore === 'boolean' ? { hasMore: rec.hasMore } : {}),
     counts: rec.counts,
     tookMs: rec.tookMs,
     indexedCount: rec.indexedCount,
