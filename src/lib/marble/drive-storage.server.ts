@@ -32,6 +32,7 @@ import type {
 } from '../types'
 import { syncDriveSearchIndexSafe } from '#/lib/search/drive-search.server'
 import { updateMarbleSourceTitle } from './engine-client'
+import { MAX_IMPORTED_MARBLE_BYTES } from './import-document'
 import {
   DRIVE_HIDDEN_DIRS,
   DRIVE_HIDDEN_DIR_NAMES,
@@ -2617,6 +2618,176 @@ export async function saveAsTemplateOnDisk(input: {
     }
 
     return { ok: true, folder, doc }
+  })
+}
+
+export async function importDocumentOnDisk(input: {
+  title: string
+  source: string
+  description?: string
+  folderPath?: string | null
+  category?: MarbleAppCategory
+  tags?: string[]
+  id?: string
+  slug?: string
+  createdBy?: MarbleDocumentFile['createdBy']
+  nodeCountOf?: (source: string) => number
+}): Promise<{
+  ok: true
+  folderPath: string
+  relPath: string
+  doc: MarbleDocumentFile
+}> {
+  return await withDriveMutation(async () => {
+    const cleanTitle = input.title.trim()
+    if (!cleanTitle) {
+      fail(400, 'title is required')
+    }
+    if (typeof input.source !== 'string' || !input.source.trim()) {
+      fail(400, 'source is required')
+    }
+    if (byteSizeOf(input.source) > MAX_IMPORTED_MARBLE_BYTES) {
+      fail(413, 'Imported document exceeds the 4 MB size limit')
+    }
+
+    const targetDir = resolveDriveDirPath(input.folderPath ?? '')
+    if (targetDir.folderPath) {
+      let dirStat
+      try {
+        dirStat = await stat(targetDir.fullPath)
+      } catch (error) {
+        if (isEnoent(error)) {
+          fail(
+            404,
+            `Destination folder "${targetDir.folderPath}" does not exist`,
+          )
+        }
+        throw error
+      }
+      if (!dirStat.isDirectory()) {
+        fail(404, `Destination folder "${targetDir.folderPath}" does not exist`)
+      }
+    } else {
+      await mkdir(targetDir.fullPath, { recursive: true })
+    }
+
+    const metadata = await readMetadata()
+    const [existingDocIds, usedSlugs] = await Promise.all([
+      collectExistingDocIds(metadata),
+      collectUsedSlugs(),
+    ])
+
+    const desiredSlug = input.slug?.trim()
+      ? slugifyTitle(input.slug.trim(), 'imported-document')
+      : slugifyTitle(cleanTitle, 'imported-document')
+    const uniqueSlug = dedupeSlug(desiredSlug, usedSlugs)
+    const target = resolveDocumentLocation(uniqueSlug, targetDir.folderPath)
+    const nextSource = updateMarbleSourceTitle(input.source, cleanTitle)
+
+    await writeAtomicText(target.fullPath, nextSource)
+
+    const requestedId = input.id?.trim()
+    let docId =
+      requestedId &&
+      SAFE_ID_PATTERN.test(requestedId) &&
+      !requestedId.includes('..') &&
+      !existingDocIds.has(requestedId)
+        ? requestedId
+        : `doc-${randomBytes(6).toString('hex')}`
+    while (existingDocIds.has(docId)) {
+      docId = `doc-${randomBytes(6).toString('hex')}`
+    }
+
+    const nowMs = Date.now()
+    const now = new Date(nowMs).toISOString()
+    const category = sanitizeCategory(input.category) ?? 'document'
+    const description =
+      typeof input.description === 'string' ? input.description.trim() : ''
+    const tags = Array.isArray(input.tags)
+      ? input.tags.filter((item): item is string => typeof item === 'string')
+      : ['imported']
+    const author = sanitizeAuthor(input.createdBy) ?? {
+      name: 'You',
+      initials: 'YO',
+    }
+    const share = defaultShareConfig(uniqueSlug)
+
+    metadata.documents[target.relPath] = {
+      id: docId,
+      slug: uniqueSlug,
+      title: cleanTitle,
+      description,
+      category,
+      isEvergreen: false,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: author,
+      lastEditedBy: author,
+      starred: false,
+      pinned: false,
+      tags,
+      share,
+    }
+    await writeMetadata(metadata)
+
+    await recordAutoVersionUnlocked({
+      docId,
+      slug: uniqueSlug,
+      title: cleanTitle,
+      category,
+      source: nextSource,
+      priorSource: null,
+      author: author.name,
+      nowMs,
+    })
+
+    const folderMeta = target.folderPath
+      ? metadata.folders[target.folderPath]
+      : undefined
+    const folderId = target.folderPath
+      ? (folderMeta?.id ?? deterministicId('folder', target.folderPath))
+      : null
+    const folderName = target.folderPath
+      ? path.posix.basename(target.folderPath)
+      : 'My Drive'
+    const isTemplate = isTemplateRelPath(target.relPath)
+
+    const doc: MarbleDocumentFile = {
+      id: docId,
+      slug: uniqueSlug,
+      fileName: target.fileName,
+      title: cleanTitle,
+      description,
+      category,
+      isTemplate,
+      isEvergreen: false,
+      source: nextSource,
+      nodeCount: (input.nodeCountOf ?? countNodesFallback)(nextSource),
+      byteSize: byteSizeOf(nextSource),
+      version: 1,
+      syncState: 'saved',
+      createdAt: now,
+      updatedAt: now,
+      createdBy: author,
+      lastEditedBy: author,
+      starred: false,
+      pinned: false,
+      tags,
+      folder: folderName,
+      folderId,
+      trashedAt: null,
+      share,
+      checkpoints: [],
+      intentHistory: [],
+    }
+
+    return {
+      ok: true,
+      folderPath: target.folderPath,
+      relPath: target.relPath,
+      doc,
+    }
   })
 }
 

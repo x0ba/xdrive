@@ -26,6 +26,7 @@ export type AiSidebarTab = (typeof AI_SIDEBAR_TABS)[number]
 export const WORKSPACE_MODAL_IDS = [
   'new-agent',
   'new-template',
+  'import',
   'share',
 ] as const
 export type WorkspaceModalId = (typeof WORKSPACE_MODAL_IDS)[number]

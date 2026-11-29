@@ -250,15 +250,25 @@ export function serializeDocsToMarbleSource(state: DocsState): string {
   .doc-page { max-width: 52rem; margin: 2rem auto; padding: 2.5rem 3rem; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); }
   .doc-page h1 { font-size: 2rem; margin-bottom: .75rem; }
   .doc-page h2 { font-size: 1.3rem; margin-top: 1.5rem; margin-bottom: .45rem; }
+  .doc-page h3 { font-size: 1.05rem; margin-top: 1.15rem; margin-bottom: .35rem; }
+  .doc-page h4 { font-size: .95rem; font-weight: 600; margin-top: 1rem; margin-bottom: .3rem; }
   .doc-page p { margin: .5rem 0; line-height: 1.65; }
+  .doc-page ul, .doc-page ol { margin: .6rem 0; padding-left: 1.5rem; line-height: 1.6; }
+  .doc-page li { margin: .2rem 0; }
+  .doc-page ul.xd-doc-checklist { list-style: none; padding-left: 0; }
+  .doc-page ul.xd-doc-checklist li label { display: inline-flex; align-items: flex-start; gap: .45rem; }
   .doc-page blockquote { border-left: 2.5px solid var(--accent); background: var(--accent-soft); padding: .6rem .9rem; margin: .8rem 0; }
+  .doc-page code { font-family: var(--mono); font-size: .86em; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: .1rem .35rem; }
+  .doc-page pre { margin: .85rem 0; padding: .8rem 1rem; overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); font-family: var(--mono); font-size: .84rem; line-height: 1.55; }
+  .doc-page pre code { border: 0; background: transparent; padding: 0; font-size: inherit; }
+  .doc-page hr { border: 0; border-top: 1px solid var(--line); margin: 1.4rem 0; }
   .doc-page table { width: 100%; border-collapse: collapse; margin: 1rem 0; border: 1px solid var(--line); }
   .doc-page th, .doc-page td { border: 1px solid var(--line); padding: .45rem .65rem; text-align: left; }
 </style>
 </head>
 <body>
 <article data-marble-id="doc-shell" class="doc-page" data-pageless="${String(state.pageSetup.pageless)}">
-  <div data-marble-id="doc-body" data-marble-editable>
+  <div data-marble-id="doc-body">
 ${state.html}
   </div>
   <div data-marble-id="doc-comments">

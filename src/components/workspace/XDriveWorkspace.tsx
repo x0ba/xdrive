@@ -80,6 +80,7 @@ import {
 } from '#/components/collaborator/SubscriptionModal'
 import { BackupSettingsSection } from '#/components/backup'
 import { ShareModal } from '#/components/collaborator/ShareModal'
+import { ImportDocumentDialog } from '#/components/import'
 import { VersionHistoryPanel } from '#/components/version-history'
 import {
   nodeToElement,
@@ -144,6 +145,7 @@ import {
   buildInteractiveMarbleIframeDoc,
   byteSizeOf,
   countMarbleNodes,
+  createImportedDocumentFile,
   createLocalNamedVersion,
   createVersion as createDocumentVersionApi,
   duplicateMarbleTemplate,
@@ -156,15 +158,18 @@ import {
   resolveEvergreenDesignContext,
   restoreLocalVersion,
   restoreVersion as restoreDocumentVersionApi,
+  retitleImportedMarbleDraft,
   updateMarbleSourceTitle,
 } from '#/lib/marble'
 import type {
   DocumentVersionDetail,
   DocumentVersionSummary,
+  ImportedMarbleDraft,
   LocalDocVersionHistory,
   MarbleActionKind,
 } from '#/lib/marble'
 import {
+  applyServerImportDocumentReply,
   applyServerRenameDocumentReply,
   applyServerRestoreDocumentReply,
   applyServerSaveAsTemplateReply,
@@ -991,6 +996,11 @@ export function XDriveWorkspace({
   const [trashUndo, setTrashUndo] = useState<TrashUndoBanner | null>(null)
   const [localNewAppModalMode, setLocalNewAppModalMode] =
     useState<NewAppMode | null>(null)
+  const [localImportModalOpen, setLocalImportModalOpen] = useState(false)
+  const [importBusy, setImportBusy] = useState(false)
+  const [importSubmitError, setImportSubmitError] = useState<string | null>(
+    null,
+  )
   const [docs, setDocs] = useState<MarbleDocumentFile[]>(
     () => initialDrive.docs,
   )
@@ -1136,6 +1146,9 @@ export function XDriveWorkspace({
   const newAppModalMode: NewAppMode | null = isRouted
     ? modalToNewAppMode(routeSearch.modal)
     : localNewAppModalMode
+  const importModalOpen = isRouted
+    ? routeSearch.modal === 'import'
+    : localImportModalOpen
   const sortBy: SortOption = isRouted
     ? (routeSearch.sort ?? localSortBy)
     : localSortBy
@@ -1944,8 +1957,25 @@ export function XDriveWorkspace({
     }
     updateRouteSearch((prev) => ({
       ...prev,
-      modal: next ? newAppModeToModal(next) : undefined,
+      modal: next
+        ? newAppModeToModal(next)
+        : prev.modal === 'new-agent' || prev.modal === 'new-template'
+          ? undefined
+          : prev.modal,
       shareDoc: next ? undefined : prev.shareDoc,
+    }))
+  }
+
+  function setImportModalOpen(open: boolean) {
+    setImportSubmitError(null)
+    if (!isRouted) {
+      setLocalImportModalOpen(open)
+      return
+    }
+    updateRouteSearch((prev) => ({
+      ...prev,
+      modal: open ? 'import' : prev.modal === 'import' ? undefined : prev.modal,
+      shareDoc: open ? undefined : prev.shareDoc,
     }))
   }
 
@@ -3589,6 +3619,116 @@ export function XDriveWorkspace({
     openDocument(placed.id, { doc: placed })
     persist(placed.id, placed.slug, placed.source, [], placed.source, placed)
     setAgentStatus(`Created ${placed.fileName} from ${input.template.title}`)
+  }
+
+  function handleImportDocument(input: {
+    draft: ImportedMarbleDraft
+    title: string
+    folderId: string | null
+  }) {
+    if (isFolderOrAncestorPending(input.folderId)) {
+      setImportSubmitError(
+        'Wait for folder updates to finish before importing here.',
+      )
+      return
+    }
+
+    const retitled = retitleImportedMarbleDraft(input.draft, input.title)
+    const targetFolder = input.folderId
+      ? (foldersRef.current.find((f) => f.id === input.folderId) ?? null)
+      : null
+
+    if (!syncWithServer) {
+      const created = createImportedDocumentFile(retitled, {
+        folderId: targetFolder ? targetFolder.id : null,
+        folderName: targetFolder ? targetFolder.name : 'My Drive',
+        authorName: YOU.name,
+      })
+      const adopted = adoptDocument(created, allDocsRef.current)
+      const folderId = targetFolder ? targetFolder.id : null
+      const folderName = targetFolder ? targetFolder.name : 'My Drive'
+      const placedBase: MarbleDocumentFile = {
+        ...adopted,
+        folderId,
+        folder: folderName,
+        syncState: 'saved',
+      }
+      const placed: MarbleDocumentFile = {
+        ...placedBase,
+        isTemplate: deriveDocIsTemplate(
+          placedBase,
+          foldersRef.current,
+          templateFolderIds,
+        ),
+      }
+      sourceRef.current.set(placed.id, placed.source)
+      allDocsRef.current = [placed, ...allDocsRef.current]
+      setDocs((prev) => [placed, ...prev])
+      setLocalImportModalOpen(false)
+      setImportSubmitError(null)
+      openDocument(placed.id, { doc: placed })
+      setAgentStatus(`Imported ${placed.fileName}`)
+      return
+    }
+
+    const docId = `doc-${shortSha()}`
+    const targetFolderPath = folderDiskPath(foldersRef.current, input.folderId)
+    const desiredSlug = uniqueSlugForDocs(
+      retitled.title,
+      allDocsRef.current,
+      undefined,
+      'imported-document',
+    )
+    setImportBusy(true)
+    setImportSubmitError(null)
+    setAgentStatus(`Importing "${retitled.title}"…`)
+
+    void syncDriveApi(
+      () => ({
+        action: 'import_document',
+        id: docId,
+        title: retitled.title,
+        description: retitled.description,
+        source: retitled.source,
+        folderPath: targetFolderPath,
+        category: 'document',
+        tags: retitled.tags,
+        slug: desiredSlug,
+        createdBy: YOU,
+      }),
+      {
+        reloadOnError: true,
+        onSuccess: (res) => {
+          const applied = applyServerImportDocumentReply(
+            foldersRef.current,
+            allDocsRef.current,
+            {
+              doc: res.doc as MarbleDocumentFile | undefined,
+              folderPath:
+                typeof res.folderPath === 'string'
+                  ? res.folderPath
+                  : targetFolderPath,
+            },
+          )
+          if (applied.doc) {
+            sourceRef.current.set(applied.doc.id, applied.doc.source)
+          }
+          allDocsRef.current = applied.docs
+          setDocs(applied.docs)
+          setImportBusy(false)
+          setImportSubmitError(null)
+          setLocalImportModalOpen(false)
+          if (applied.doc) {
+            openDocument(applied.doc.id, { doc: applied.doc })
+            setAgentStatus(`Imported ${applied.doc.fileName}`)
+          }
+        },
+        onError: (message) => {
+          setImportBusy(false)
+          setImportSubmitError(message)
+        },
+      },
+    )
   }
 
   function onIntent(request: MarbleIntentRequest) {
@@ -6340,6 +6480,7 @@ export function XDriveWorkspace({
     },
     openNewTemplateModal: () => setNewAppModalMode('templates'),
     openNewAiAgentModal: () => setNewAppModalMode('agent'),
+    openImportModal: () => setImportModalOpen(true),
     createFolder: () =>
       setFolderModal({ mode: 'create', parentId: currentFolderId }),
     createWhiteboard: () => {
@@ -6428,6 +6569,7 @@ export function XDriveWorkspace({
         paletteActionsRef.current.openNewTemplateModal(),
       onOpenNewAiAgentModal: () =>
         paletteActionsRef.current.openNewAiAgentModal(),
+      onOpenImportModal: () => paletteActionsRef.current.openImportModal(),
       onCreateFolder: () => paletteActionsRef.current.createFolder(),
       onCreateWhiteboard: () => paletteActionsRef.current.createWhiteboard(),
       onStartAiPrompt: (prompt) =>
@@ -6472,6 +6614,18 @@ export function XDriveWorkspace({
   const appDisplaySource = activeDoc ? (previewSource ?? activeDoc.source) : ''
   const appReadOnly =
     permission === 'view_only' || permission === 'comment_annotate'
+  const activeDocEditBlocked = activeDoc
+    ? docEditDisposition(activeDoc.id, {
+        trash: pendingTrashDocIds,
+        restore: pendingRestoreDocIds,
+        delete: pendingPermanentDeleteDocIds,
+        move: pendingMoveDocIds,
+        rename: pendingRenameDocIds,
+        saveAsTemplate: pendingSaveAsTemplateDocIds,
+      }) === 'block'
+    : false
+  const richDocReadOnly =
+    appReadOnly || historyOpenForActiveDoc || activeDocEditBlocked
   const whiteboardReadOnly =
     appReadOnly ||
     historyOpenForActiveDoc ||
@@ -6818,7 +6972,7 @@ export function XDriveWorkspace({
           key={activeDoc.id}
           marbleSource={appDisplaySource}
           onMarbleSourceChange={handleRichAppSourceChange}
-          readOnly={appReadOnly}
+          readOnly={richDocReadOnly}
         />
       </div>
     ) : richAppKind === 'slides' && activeDoc ? (
@@ -6880,6 +7034,10 @@ export function XDriveWorkspace({
   })
   const newTemplateHref = buildCurrentHrefWithSearch({
     modal: 'new-template',
+    shareDoc: undefined,
+  })
+  const importModalHref = buildCurrentHrefWithSearch({
+    modal: 'import',
     shareDoc: undefined,
   })
   const evergreenHrefs = useMemo(() => {
@@ -6960,8 +7118,10 @@ export function XDriveWorkspace({
               templates={templates}
               aiAgentHref={newAgentHref}
               templatesHref={newTemplateHref}
+              importHref={importModalHref}
               onOpenAIAgent={() => setNewAppModalMode('agent')}
               onOpenTemplates={() => setNewAppModalMode('templates')}
+              onOpenImport={() => setImportModalOpen(true)}
               onQuickCreateTemplate={(tpl) =>
                 createAppFromTemplate({
                   template: tpl,
@@ -7456,7 +7616,9 @@ export function XDriveWorkspace({
                     ancestors={folderAncestors}
                     folderCount={visibleFolders.length}
                     itemCount={filteredDocs.length}
+                    importHref={importModalHref}
                     onNavigateFolder={navigateToFolder}
+                    onImportFile={() => setImportModalOpen(true)}
                     onCreateFolder={() =>
                       setFolderModal({
                         mode: 'create',
@@ -7557,6 +7719,13 @@ export function XDriveWorkspace({
                               className="rounded border border-[var(--xd-border-strong)] bg-[var(--xd-canvas)] px-3 py-1.5 text-[12px] font-medium text-[var(--xd-ink)] transition-colors hover:bg-[var(--xd-surface-hover)]"
                             >
                               From template
+                            </WorkspaceLink>
+                            <WorkspaceLink
+                              href={importModalHref}
+                              onNavigate={() => setImportModalOpen(true)}
+                              className="rounded border border-[var(--xd-border-strong)] bg-[var(--xd-canvas)] px-3 py-1.5 text-[12px] font-medium text-[var(--xd-ink)] transition-colors hover:bg-[var(--xd-surface-hover)]"
+                            >
+                              Import PDF / MD
                             </WorkspaceLink>
                             <button
                               type="button"
@@ -8367,6 +8536,17 @@ export function XDriveWorkspace({
         }) => buildApp(prompt, chosenModel, folderId, reasoningEffort)}
         onCreateFromTemplate={createAppFromTemplate}
         onPreviewTemplate={(tpl) => openDocument(tpl.id)}
+      />
+      <ImportDocumentDialog
+        open={importModalOpen}
+        folders={folders}
+        initialFolderId={defaultCreateFolderId}
+        busy={importBusy}
+        submitError={importSubmitError}
+        onClose={() => {
+          if (!importBusy) setImportModalOpen(false)
+        }}
+        onImport={handleImportDocument}
       />
       <DriveFolderDialog
         open={folderModal !== null}

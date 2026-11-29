@@ -11,6 +11,7 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  FileUp,
   Folder,
   FolderPlus,
   LayoutTemplate,
@@ -64,8 +65,10 @@ export interface NewAppButtonProps {
   templates?: MarbleDocumentFile[]
   aiAgentHref?: string
   templatesHref?: string
+  importHref?: string
   onOpenAIAgent?: () => void
   onOpenTemplates?: () => void
+  onOpenImport?: () => void
   onQuickCreateTemplate?: (template: MarbleDocumentFile) => void
   onCreateFolder?: () => void
   defaultOpen?: boolean
@@ -75,8 +78,10 @@ export function NewAppButton({
   templates = [],
   aiAgentHref = '?modal=new-agent',
   templatesHref = '?modal=new-template',
+  importHref = '?modal=import',
   onOpenAIAgent,
   onOpenTemplates,
+  onOpenImport,
   onQuickCreateTemplate,
   onCreateFolder,
   defaultOpen = false,
@@ -216,6 +221,30 @@ export function NewAppButton({
             </span>
           </span>
         </WorkspaceLink>
+
+        {onOpenImport && (
+          <WorkspaceLink
+            href={importHref}
+            role="menuitem"
+            onNavigate={() => {
+              setOpen(false)
+              onOpenImport()
+            }}
+            className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors hover:bg-[var(--xd-surface-hover)]"
+          >
+            <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded border border-[var(--xd-border-strong)] bg-[var(--xd-rail)] text-[var(--xd-ink-secondary)]">
+              <FileUp className="h-3.5 w-3.5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[12.5px] font-medium text-[var(--xd-ink)]">
+                Import PDF or Markdown
+              </span>
+              <span className="block text-[11px] leading-snug text-[var(--xd-ink-muted)]">
+                Convert .pdf or .md into a .mrbl document
+              </span>
+            </span>
+          </WorkspaceLink>
+        )}
 
         {quickTemplates.length > 0 && (
           <>

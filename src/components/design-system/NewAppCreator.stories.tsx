@@ -36,6 +36,7 @@ function TopLeftNewButtonMenuDemo() {
             templates={PREDEFINED_MARBLE_TEMPLATES}
             onOpenAIAgent={() => setLastAction('Opened AI Agent builder')}
             onOpenTemplates={() => setLastAction('Opened Template picker')}
+            onOpenImport={() => setLastAction('Opened Import PDF or Markdown')}
             onQuickCreateTemplate={(tpl) =>
               setLastAction(`Created app from template: ${tpl.title}`)
             }
@@ -123,6 +124,9 @@ function InteractiveEndToEndFlowDemo() {
             templates={PREDEFINED_MARBLE_TEMPLATES}
             onOpenAIAgent={() => setModalMode('agent')}
             onOpenTemplates={() => setModalMode('templates')}
+            onOpenImport={() =>
+              setLog((prev) => ['Triggered Import PDF or Markdown', ...prev])
+            }
             onQuickCreateTemplate={(tpl) =>
               setLog((prev) => [`Quick-created from ${tpl.title}`, ...prev])
             }
@@ -227,6 +231,10 @@ export const TopLeftNewButtonMenu: Story = {
       name: /Build with AI agent/i,
     })
     await expect(aiLink).toHaveAttribute('href', '?modal=new-agent')
+    const importLink = within(menu).getByRole('menuitem', {
+      name: /Import PDF or Markdown/i,
+    })
+    await expect(importLink).toHaveAttribute('href', '?modal=import')
   },
 }
 

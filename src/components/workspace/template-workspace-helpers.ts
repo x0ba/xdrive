@@ -256,6 +256,72 @@ export function applyServerSaveAsTemplateReply(
 }
 
 /**
+ * Applies a server-confirmed `import_document` reply to the workspace document
+ * list, aligning folder placement with live `folders` and deriving `isTemplate`.
+ */
+export function applyServerImportDocumentReply(
+  folders: readonly DriveFolder[],
+  docs: readonly MarbleDocumentFile[],
+  reply: {
+    doc?: MarbleDocumentFile
+    folderPath?: string
+  },
+): {
+  docs: MarbleDocumentFile[]
+  doc: MarbleDocumentFile | null
+} {
+  if (!reply.doc) {
+    return { docs: [...docs], doc: null }
+  }
+
+  const templateFolderIds = getTemplateFolderIds(folders)
+  const byId = reply.doc.folderId
+    ? folders.find((folder) => folder.id === reply.doc?.folderId)
+    : undefined
+  const byPath =
+    !byId && typeof reply.folderPath === 'string' && reply.folderPath.length > 0
+      ? folderForDiskPath(folders, reply.folderPath)
+      : undefined
+  const liveFolder = byId ?? byPath ?? null
+  const isRootFolder =
+    reply.folderPath === '' || (!liveFolder && reply.doc.folderId === null)
+
+  const folderId = liveFolder
+    ? liveFolder.id
+    : isRootFolder
+      ? null
+      : (reply.doc.folderId ?? null)
+  const folderName = liveFolder
+    ? liveFolder.name
+    : isRootFolder
+      ? 'My Drive'
+      : reply.doc.folder
+
+  const placed: MarbleDocumentFile = {
+    ...reply.doc,
+    folderId,
+    folder: folderName,
+    syncState: 'saved',
+  }
+  const normalizedDoc: MarbleDocumentFile = placed.trashedAt
+    ? placed
+    : {
+        ...placed,
+        isTemplate: deriveDocIsTemplate(placed, folders, templateFolderIds),
+      }
+
+  const existingIndex = docs.findIndex((doc) => doc.id === normalizedDoc.id)
+  const nextDocs =
+    existingIndex >= 0
+      ? docs.map((doc, index) =>
+          index === existingIndex ? normalizedDoc : doc,
+        )
+      : [normalizedDoc, ...docs]
+
+  return { docs: nextDocs, doc: normalizedDoc }
+}
+
+/**
  * Applies a server-confirmed `rename_document` reply as the canonical state for
  * `currentDoc`, deriving `isTemplate` from the live folder tree and updating
  * default public share links to the confirmed slug.

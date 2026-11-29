@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
   DOCUMENT_DESIGN_SYSTEM_SLUG,
+  MAX_IMPORTED_MARBLE_BYTES,
   PREDEFINED_MARBLE_TEMPLATES,
   TEMPLATES_FOLDER_ID,
   TEMPLATES_FOLDER_NAME,
   countMarbleNodes,
+  importMarkdownToMarble,
 } from './index'
 import {
   DriveStorageError,
@@ -18,6 +20,7 @@ import {
   emptyTrashOnDisk,
   getTemplatesDir,
   getTrashDir,
+  importDocumentOnDisk,
   listTemplatesOnDisk,
   loadDriveWorkspace,
   moveDocumentOnDisk,
@@ -853,5 +856,147 @@ describe('drive-storage templates and seeding', () => {
     expect(reloaded.docs.find((doc) => doc.slug === 'other-note')?.id).toBe(
       other!.id,
     )
+  })
+
+  it('17. importDocumentOnDisk and POST /api/marble import_document write valid files, dedupe slugs, validate folders, and track templates', async () => {
+    const mdDraft = importMarkdownToMarble(
+      '# Threshold Report\n\nImported markdown body.',
+      { fileName: 'threshold-report.md' },
+    )
+
+    // 1) Import into My Drive root via HTTP API
+    const rootRes = await marblePost({
+      request: new Request('http://local/api/marble', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action: 'import_document',
+          title: mdDraft.title,
+          description: mdDraft.description,
+          source: mdDraft.source,
+          tags: mdDraft.tags,
+          folderPath: '',
+        }),
+      }),
+    })
+    expect(rootRes.status).toBe(200)
+    const rootPayload = (await rootRes.json()) as {
+      ok: boolean
+      folderPath: string
+      relPath: string
+      doc: {
+        id: string
+        slug: string
+        fileName: string
+        isTemplate: boolean
+        folder: string
+        folderId: string | null
+      }
+      doctor: { errors: number; warnings: number }
+    }
+    expect(rootPayload.ok).toBe(true)
+    expect(rootPayload.folderPath).toBe('')
+    expect(rootPayload.relPath).toBe('threshold-report.mrbl')
+    expect(rootPayload.doc.isTemplate).toBe(false)
+    expect(rootPayload.doc.folder).toBe('My Drive')
+    expect(rootPayload.doc.folderId).toBeNull()
+    expect(rootPayload.doctor.errors).toBe(0)
+    expect(
+      await readFile(path.join(tempDir, 'threshold-report.mrbl'), 'utf8'),
+    ).toContain('Imported markdown body.')
+
+    // 2) Create nested folder and import colliding title -> deduped slug
+    await createFolderOnDisk({ name: 'Papers' })
+    const nestedFolder = await createFolderOnDisk({
+      name: 'Surface Codes',
+      parentPath: 'Papers',
+    })
+    const nestedRes = await importDocumentOnDisk({
+      title: 'Threshold Report',
+      source: mdDraft.source,
+      folderPath: nestedFolder.path,
+      tags: ['imported', 'markdown'],
+    })
+    expect(nestedRes.folderPath).toBe('Papers/Surface Codes')
+    expect(nestedRes.doc.slug).toBe('threshold-report-2')
+    expect(nestedRes.doc.folder).toBe('Surface Codes')
+    expect(nestedRes.doc.folderId).toBe(nestedFolder.folder.id)
+    expect(nestedRes.doc.isTemplate).toBe(false)
+
+    // 3) Trash threshold-report-2 and import again -> still dedupes against Trash
+    await trashDocumentOnDisk({
+      slug: 'threshold-report-2',
+      folderPath: 'Papers/Surface Codes',
+    })
+    const afterTrashRes = await importDocumentOnDisk({
+      title: 'Threshold Report',
+      source: mdDraft.source,
+      folderPath: 'Papers/Surface Codes',
+    })
+    expect(afterTrashRes.doc.slug).toBe('threshold-report-3')
+
+    // 4) Importing into Templates/ marks isTemplate: true
+    await loadDriveWorkspace(countMarbleNodes)
+    const tplImport = await importDocumentOnDisk({
+      title: 'Imported Starter',
+      source: mdDraft.source,
+      folderPath: TEMPLATES_FOLDER_NAME,
+    })
+    expect(tplImport.doc.isTemplate).toBe(true)
+
+    // 5) Validation errors: missing folder (404), traversal (400), missing title/source (400), oversized source (413)
+    const missingFolderRes = await marblePost({
+      request: new Request('http://local/api/marble', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action: 'import_document',
+          title: 'Missing Folder Doc',
+          source: mdDraft.source,
+          folderPath: 'DoesNotExist',
+        }),
+      }),
+    })
+    expect(missingFolderRes.status).toBe(404)
+
+    const traversalRes = await marblePost({
+      request: new Request('http://local/api/marble', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action: 'import_document',
+          title: 'Traversal Doc',
+          source: mdDraft.source,
+          folderPath: '../escape',
+        }),
+      }),
+    })
+    expect(traversalRes.status).toBe(400)
+
+    const missingFieldsRes = await marblePost({
+      request: new Request('http://local/api/marble', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action: 'import_document',
+          title: '   ',
+          source: '',
+        }),
+      }),
+    })
+    expect(missingFieldsRes.status).toBe(400)
+
+    const hugeRes = await marblePost({
+      request: new Request('http://local/api/marble', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action: 'import_document',
+          title: 'Huge Doc',
+          source: 'a'.repeat(MAX_IMPORTED_MARBLE_BYTES + 10),
+        }),
+      }),
+    })
+    expect(hugeRes.status).toBe(413)
   })
 })
