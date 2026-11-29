@@ -91,12 +91,15 @@ export interface PdfRawTextItem {
 export interface PdfRawPageInput {
   pageNumber: number
   items: readonly PdfRawTextItem[]
+  pageWidth?: number
+  pageHeight?: number
+  pageYMin?: number
 }
 
 export type PdfExtractedBlock =
   | { type: 'heading'; level: 1 | 2 | 3; text: string }
   | { type: 'paragraph'; text: string }
-  | { type: 'list'; ordered: boolean; items: string[] }
+  | { type: 'list'; ordered: boolean; start?: number; items: string[] }
   | { type: 'code'; text: string }
   | { type: 'hr'; pageBreak?: boolean }
 
@@ -355,6 +358,8 @@ function plainTextFromInlineTokens(
       case 'br':
         parts.push(' ')
         break
+      case 'checkbox':
+        break
       case 'html': {
         const raw = (token as Tokens.HTML).raw
         const text = stripRawHtmlSnippet(raw)
@@ -476,10 +481,50 @@ function renderInlineTokens(tokens: readonly Token[] | undefined): string {
   return out.join('')
 }
 
+interface MarkdownFragmentResult {
+  html: string
+  plainChunks: string[]
+  listCount: number
+  tableCount: number
+  codeBlockCount: number
+}
+
+function renderTableToken(
+  tbl: Tokens.Table,
+  topLevelAttr: string,
+): { html: string; plainChunks: string[] } {
+  const plainChunks: string[] = []
+
+  const renderCells = (cells: readonly Tokens.TableCell[], tag: 'th' | 'td') =>
+    cells
+      .map((cell) => {
+        const alignAttr = cell.align ? ` style="text-align:${cell.align}"` : ''
+        const inner =
+          cell.tokens.length > 0
+            ? renderInlineTokens(cell.tokens)
+            : escapeText(cell.text)
+        const pt =
+          plainTextFromInlineTokens(cell.tokens).trim() || cell.text.trim()
+        if (pt) plainChunks.push(pt)
+        return `<${tag}${alignAttr}>${inner}</${tag}>`
+      })
+      .join('')
+
+  const headRow = renderCells(tbl.header, 'th')
+  const bodyRows = tbl.rows
+    .map((row) => `<tr>${renderCells(row, 'td')}</tr>`)
+    .join('')
+
+  return {
+    html: `<table${topLevelAttr}><thead><tr>${headRow}</tr></thead><tbody>${bodyRows}</tbody></table>`,
+    plainChunks,
+  }
+}
+
 function renderListToken(
   list: Tokens.List,
   topLevelAttr: string,
-): { html: string; listCount: number; plainChunks: string[] } {
+): MarkdownFragmentResult {
   const isChecklist = !list.ordered && list.items.some((item) => item.task)
   const tag = list.ordered ? 'ol' : 'ul'
   const startAttr =
@@ -488,88 +533,205 @@ function renderListToken(
       : ''
   const classAttr = isChecklist ? ' class="xd-doc-checklist"' : ''
   let listCount = 1
+  let tableCount = 0
+  let codeBlockCount = 0
   const plainChunks: string[] = []
 
   const itemsHtml = list.items
     .map((item) => {
-      const contentParts: string[] = []
-      const nestedParts: string[] = []
+      const significant = item.tokens.filter(
+        (token) => token.type !== 'checkbox' && token.type !== 'space',
+      )
+      const hasStructuredSibling = significant.some(
+        (token) =>
+          token.type === 'code' ||
+          token.type === 'table' ||
+          token.type === 'blockquote' ||
+          token.type === 'heading' ||
+          token.type === 'hr' ||
+          token.type === 'html' ||
+          token.type === 'paragraph',
+      )
+      const canInlineSingleTightOrPara = (idx: number, token: Token) => {
+        if (item.task) return false
+        if (
+          significant.length === 1 &&
+          (token.type === 'paragraph' || token.type === 'text')
+        ) {
+          return true
+        }
+        return (
+          idx === 0 &&
+          token.type === 'text' &&
+          !hasStructuredSibling &&
+          significant.slice(1).every((after) => after.type === 'list')
+        )
+      }
 
-      for (const child of item.tokens) {
-        if (child.type === 'checkbox') continue
+      const parts: string[] = []
+      let taskLabelEmitted = !item.task
+
+      const emitTaskLabel = (labelHtml: string) => {
+        const checked = Boolean(item.checked)
+        parts.push(
+          `<label><input type="checkbox"${checked ? ' checked' : ''}> <span>${labelHtml}</span></label>`,
+        )
+        taskLabelEmitted = true
+      }
+
+      for (let idx = 0; idx < significant.length; idx++) {
+        const child = significant[idx]
+
         if (child.type === 'list') {
+          if (!taskLabelEmitted) emitTaskLabel(escapeText(item.text))
           const nested = renderListToken(child as Tokens.List, '')
-          nestedParts.push(nested.html)
+          parts.push(nested.html)
           listCount += nested.listCount
+          tableCount += nested.tableCount
+          codeBlockCount += nested.codeBlockCount
           plainChunks.push(...nested.plainChunks)
           continue
         }
+
         if (child.type === 'paragraph') {
           const para = child as Tokens.Paragraph
-          contentParts.push(renderInlineTokens(para.tokens))
+          const inner = renderInlineTokens(para.tokens).trim()
           const pt = plainTextFromInlineTokens(para.tokens).trim()
           if (pt) plainChunks.push(pt)
+          if (!taskLabelEmitted) {
+            emitTaskLabel(inner || escapeText(item.text))
+          } else if (inner) {
+            parts.push(
+              canInlineSingleTightOrPara(idx, child)
+                ? inner
+                : `<p>${inner}</p>`,
+            )
+          }
           continue
         }
+
         if (child.type === 'text') {
           const t = child as Tokens.Text
-          contentParts.push(
-            t.tokens ? renderInlineTokens(t.tokens) : escapeText(t.text),
-          )
+          const inner = (
+            t.tokens ? renderInlineTokens(t.tokens) : escapeText(t.text)
+          ).trim()
           const pt = (
             t.tokens ? plainTextFromInlineTokens(t.tokens) : t.text
           ).trim()
           if (pt) plainChunks.push(pt)
+          if (!taskLabelEmitted) {
+            emitTaskLabel(inner || escapeText(item.text))
+          } else if (inner) {
+            parts.push(
+              canInlineSingleTightOrPara(idx, child)
+                ? inner
+                : `<p>${inner}</p>`,
+            )
+          }
           continue
         }
+
+        if (!taskLabelEmitted) {
+          emitTaskLabel('')
+        }
+
         if (child.type === 'code') {
           const c = child as Tokens.Code
-          nestedParts.push(`<pre><code>${escapeText(c.text)}</code></pre>`)
+          const lang = c.lang?.trim()
+          const langAttr = lang ? ` data-lang="${escapeAttr(lang)}"` : ''
+          parts.push(`<pre${langAttr}><code>${escapeText(c.text)}</code></pre>`)
+          codeBlockCount += 1
           if (c.text.trim()) plainChunks.push(c.text.trim())
           continue
         }
+
+        if (child.type === 'table') {
+          const renderedTable = renderTableToken(child as Tokens.Table, '')
+          parts.push(renderedTable.html)
+          tableCount += 1
+          plainChunks.push(...renderedTable.plainChunks)
+          continue
+        }
+
         if (child.type === 'blockquote') {
           const bq = child as Tokens.Blockquote
           const inner = renderNestedBlocks(bq.tokens)
-          nestedParts.push(`<blockquote>${inner.html}</blockquote>`)
-          plainChunks.push(...inner.plainChunks)
+          if (inner.html) {
+            parts.push(`<blockquote>${inner.html}</blockquote>`)
+            listCount += inner.listCount
+            tableCount += inner.tableCount
+            codeBlockCount += inner.codeBlockCount
+            plainChunks.push(...inner.plainChunks)
+          }
           continue
         }
-        if (child.type === 'space') continue
+
+        if (child.type === 'heading') {
+          const h = child as Tokens.Heading
+          const level = Math.min(6, Math.max(1, h.depth))
+          const inner = renderInlineTokens(h.tokens) || escapeText(h.text)
+          parts.push(`<h${level}>${inner}</h${level}>`)
+          const pt = plainTextFromInlineTokens(h.tokens).trim() || h.text.trim()
+          if (pt) plainChunks.push(pt)
+          continue
+        }
+
+        if (child.type === 'hr') {
+          parts.push('<hr>')
+          continue
+        }
+
+        if (child.type === 'html') {
+          const clean = stripRawHtmlSnippet((child as Tokens.HTML).raw)
+          if (clean) {
+            parts.push(`<p>${escapeText(clean)}</p>`)
+            plainChunks.push(clean)
+          }
+          continue
+        }
+
         const generic = child as Tokens.Generic
-        if (generic.tokens) {
-          contentParts.push(renderInlineTokens(generic.tokens))
+        if (generic.tokens && generic.tokens.length > 0) {
+          const inner = renderInlineTokens(generic.tokens).trim()
+          if (inner) parts.push(`<p>${inner}</p>`)
           const pt = plainTextFromInlineTokens(generic.tokens).trim()
           if (pt) plainChunks.push(pt)
         } else if (typeof generic.text === 'string' && generic.text.trim()) {
-          contentParts.push(escapeText(generic.text))
-          plainChunks.push(generic.text.trim())
+          const clean = generic.text.trim()
+          parts.push(`<p>${escapeText(clean)}</p>`)
+          plainChunks.push(clean)
         }
       }
 
-      const inlineBody = contentParts.join(' ').trim() || escapeText(item.text)
-      const nestedBody = nestedParts.join('')
+      if (!taskLabelEmitted) {
+        emitTaskLabel(escapeText(item.text))
+      } else if (parts.length === 0 && item.text.trim()) {
+        parts.push(escapeText(item.text))
+      }
+
       if (item.task) {
         const checked = Boolean(item.checked)
-        return `<li data-checked="${String(checked)}"><label><input type="checkbox"${checked ? ' checked' : ''}> <span>${inlineBody}</span></label>${nestedBody}</li>`
+        return `<li data-checked="${String(checked)}">${parts.join('')}</li>`
       }
-      return `<li>${inlineBody}${nestedBody}</li>`
+      return `<li>${parts.join('')}</li>`
     })
     .join('')
 
   return {
     html: `<${tag}${topLevelAttr}${startAttr}${classAttr}>${itemsHtml}</${tag}>`,
-    listCount,
     plainChunks,
+    listCount,
+    tableCount,
+    codeBlockCount,
   }
 }
 
-function renderNestedBlocks(tokens: readonly Token[]): {
-  html: string
-  plainChunks: string[]
-} {
+function renderNestedBlocks(tokens: readonly Token[]): MarkdownFragmentResult {
   const htmlParts: string[] = []
   const plainChunks: string[] = []
+  let listCount = 0
+  let tableCount = 0
+  let codeBlockCount = 0
 
   for (const token of tokens) {
     switch (token.type) {
@@ -597,13 +759,28 @@ function renderNestedBlocks(tokens: readonly Token[]): {
       case 'list': {
         const rendered = renderListToken(token as Tokens.List, '')
         htmlParts.push(rendered.html)
+        listCount += rendered.listCount
+        tableCount += rendered.tableCount
+        codeBlockCount += rendered.codeBlockCount
         plainChunks.push(...rendered.plainChunks)
         break
       }
       case 'code': {
         const c = token as Tokens.Code
-        htmlParts.push(`<pre><code>${escapeText(c.text)}</code></pre>`)
+        const lang = c.lang?.trim()
+        const langAttr = lang ? ` data-lang="${escapeAttr(lang)}"` : ''
+        htmlParts.push(
+          `<pre${langAttr}><code>${escapeText(c.text)}</code></pre>`,
+        )
+        codeBlockCount += 1
         if (c.text.trim()) plainChunks.push(c.text.trim())
+        break
+      }
+      case 'table': {
+        const renderedTable = renderTableToken(token as Tokens.Table, '')
+        htmlParts.push(renderedTable.html)
+        tableCount += 1
+        plainChunks.push(...renderedTable.plainChunks)
         break
       }
       case 'blockquote': {
@@ -611,6 +788,9 @@ function renderNestedBlocks(tokens: readonly Token[]): {
         const nested = renderNestedBlocks(bq.tokens)
         if (nested.html) {
           htmlParts.push(`<blockquote>${nested.html}</blockquote>`)
+          listCount += nested.listCount
+          tableCount += nested.tableCount
+          codeBlockCount += nested.codeBlockCount
           plainChunks.push(...nested.plainChunks)
         }
         break
@@ -639,7 +819,13 @@ function renderNestedBlocks(tokens: readonly Token[]): {
     }
   }
 
-  return { html: htmlParts.join(''), plainChunks }
+  return {
+    html: htmlParts.join(''),
+    plainChunks,
+    listCount,
+    tableCount,
+    codeBlockCount,
+  }
 }
 
 function findFirstMarkdownH1(tokens: readonly Token[]): string | undefined {
@@ -822,6 +1008,8 @@ export function importMarkdownToMarble(
         )
         blocksHtml.push(rendered.html)
         listCount += rendered.listCount
+        tableCount += rendered.tableCount
+        codeBlockCount += rendered.codeBlockCount
         if (!firstParagraphText && rendered.plainChunks[0]) {
           firstParagraphText = rendered.plainChunks[0]
         }
@@ -835,6 +1023,9 @@ export function importMarkdownToMarble(
         blocksHtml.push(
           `<blockquote data-marble-id="${ids.nextBlockId()}">${nested.html}</blockquote>`,
         )
+        listCount += nested.listCount
+        tableCount += nested.tableCount
+        codeBlockCount += nested.codeBlockCount
         if (!firstParagraphText && nested.plainChunks[0]) {
           firstParagraphText = nested.plainChunks[0]
         }
@@ -853,44 +1044,13 @@ export function importMarkdownToMarble(
         break
       }
       case 'table': {
-        const tbl = token as Tokens.Table
-        const headRow = tbl.header
-          .map((cell) => {
-            const alignAttr = cell.align
-              ? ` style="text-align:${cell.align}"`
-              : ''
-            const inner =
-              cell.tokens.length > 0
-                ? renderInlineTokens(cell.tokens)
-                : escapeText(cell.text)
-            const pt = plainTextFromInlineTokens(cell.tokens).trim()
-            if (pt) plainChunks.push(pt)
-            return `<th${alignAttr}>${inner}</th>`
-          })
-          .join('')
-        const bodyRows = tbl.rows
-          .map((row) => {
-            const cells = row
-              .map((cell) => {
-                const alignAttr = cell.align
-                  ? ` style="text-align:${cell.align}"`
-                  : ''
-                const inner =
-                  cell.tokens.length > 0
-                    ? renderInlineTokens(cell.tokens)
-                    : escapeText(cell.text)
-                const pt = plainTextFromInlineTokens(cell.tokens).trim()
-                if (pt) plainChunks.push(pt)
-                return `<td${alignAttr}>${inner}</td>`
-              })
-              .join('')
-            return `<tr>${cells}</tr>`
-          })
-          .join('')
-        blocksHtml.push(
-          `<table data-marble-id="${ids.nextBlockId()}"><thead><tr>${headRow}</tr></thead><tbody>${bodyRows}</tbody></table>`,
+        const renderedTable = renderTableToken(
+          token as Tokens.Table,
+          ` data-marble-id="${ids.nextBlockId()}"`,
         )
+        blocksHtml.push(renderedTable.html)
         tableCount += 1
+        plainChunks.push(...renderedTable.plainChunks)
         break
       }
       case 'hr':
@@ -966,9 +1126,29 @@ interface PdfLine {
   y: number
   x: number
   text: string
+  rawCodeText?: string
+  charWidth?: number
   fontSize: number
   isBold: boolean
   isMono: boolean
+  zoneId: number
+}
+
+interface PdfHorizontalSegment {
+  items: PdfRawTextItem[]
+  x0: number
+  x1: number
+  fontSize: number
+  isMono: boolean
+  textHint: string
+}
+
+interface PdfYRow {
+  y: number
+  avgFontSize: number
+  items: PdfRawTextItem[]
+  line: PdfLine
+  segments: PdfHorizontalSegment[]
 }
 
 function isMonospaceFont(fontName: string, fontFamily?: string): boolean {
@@ -981,9 +1161,228 @@ function isBoldFont(fontName: string, fontFamily?: string): boolean {
   return /bold|black|heavy|semibold|demi/i.test(combined)
 }
 
-function groupPdfPageItemsIntoLines(
-  items: readonly PdfRawTextItem[],
-): PdfLine[] {
+function estimateItemFontSize(item: PdfRawTextItem): number {
+  return item.fontSize > 0 ? item.fontSize : item.height || 12
+}
+
+function estimateItemRight(item: PdfRawTextItem, fontSize: number): number {
+  if (item.width > 0) return item.x + item.width
+  const approxChars = /\S/.test(item.str)
+    ? item.str.trimEnd().length
+    : item.str.length
+  return item.x + approxChars * fontSize * 0.5
+}
+
+function isHangingListMarker(text: string): boolean {
+  const trimmed = text.trim()
+  return (
+    /^[•●◦▪▫‣⁃\-*–—]$/.test(trimmed) ||
+    /^(?:\(\d{1,3}\)|\d{1,3}[.)])$/.test(trimmed)
+  )
+}
+
+function buildPdfLineFromItems(
+  rowItems: readonly PdfRawTextItem[],
+  y: number,
+  zoneId: number,
+): PdfLine | null {
+  if (rowItems.length === 0) return null
+  const sorted = rowItems.slice().sort((a, b) => a.x - b.x)
+
+  let totalNonSpaceChars = 0
+  let weightedFontSize = 0
+  let boldChars = 0
+  let monoChars = 0
+  let monoWidthSum = 0
+  let monoCharLenSum = 0
+
+  for (const item of sorted) {
+    const compact = item.str.replace(/\s+/g, '')
+    if (!compact) continue
+    const fontSize = estimateItemFontSize(item)
+    const charCount = compact.length
+    totalNonSpaceChars += charCount
+    weightedFontSize += fontSize * charCount
+    if (isBoldFont(item.fontName, item.fontFamily)) boldChars += charCount
+    if (isMonospaceFont(item.fontName, item.fontFamily)) {
+      monoChars += charCount
+      if (item.width > 0) {
+        monoWidthSum += item.width
+        monoCharLenSum += item.str.length
+      }
+    }
+  }
+
+  if (totalNonSpaceChars === 0) return null
+
+  const avgFontSize = weightedFontSize / totalNonSpaceChars
+  const isBold = boldChars / totalNonSpaceChars >= 0.65
+  const isMono = monoChars / totalNonSpaceChars >= 0.7
+
+  if (isMono) {
+    const charWidth = Math.max(
+      2,
+      monoCharLenSum > 0 ? monoWidthSum / monoCharLenSum : avgFontSize * 0.6,
+    )
+    let rawCodeText = ''
+    let prevRight: number | null = null
+    let firstX: number | null = null
+
+    for (const item of sorted) {
+      if (/\S/.test(item.str)) {
+        if (firstX === null) firstX = item.x
+        if (rawCodeText.length > 0 && prevRight !== null) {
+          const gap = item.x - prevRight
+          if (gap > charWidth * 0.5) {
+            rawCodeText += ' '.repeat(Math.max(1, Math.round(gap / charWidth)))
+          }
+        }
+        rawCodeText += item.str
+        const width = item.width > 0 ? item.width : item.str.length * charWidth
+        prevRight = item.x + width
+      } else {
+        const spaceCount = Math.max(
+          item.str.length,
+          item.width > 0 ? Math.round(item.width / charWidth) : item.str.length,
+        )
+        if (spaceCount > 0) {
+          if (firstX === null) {
+            firstX = item.x
+            rawCodeText += ' '.repeat(spaceCount)
+          } else if (prevRight !== null) {
+            const gap = item.x - prevRight
+            const extraSpaces =
+              gap > charWidth * 0.5 ? Math.round(gap / charWidth) : 0
+            rawCodeText += ' '.repeat(extraSpaces + spaceCount)
+          } else {
+            rawCodeText += ' '.repeat(spaceCount)
+          }
+          const width = item.width > 0 ? item.width : spaceCount * charWidth
+          prevRight = item.x + width
+        }
+      }
+    }
+
+    const cleanCodeText = rawCodeText.replace(/[ \t]+$/, '')
+    const trimmed = cleanCodeText.trim()
+    if (!trimmed || firstX === null) return null
+
+    return {
+      y,
+      x: firstX,
+      text: trimmed,
+      rawCodeText: cleanCodeText,
+      charWidth,
+      fontSize: avgFontSize,
+      isBold,
+      isMono: true,
+      zoneId,
+    }
+  }
+
+  let text = ''
+  let prevRight: number | null = null
+  let firstProseX: number | null = null
+
+  for (const item of sorted) {
+    const fontSize = estimateItemFontSize(item)
+    const chunk = item.str
+    if (!chunk.trim()) {
+      if (text && !text.endsWith(' ')) {
+        text += ' '
+      }
+      prevRight = estimateItemRight(item, fontSize)
+      continue
+    }
+
+    const leadingSpace = /^\s/.test(chunk)
+    const cleanChunk = chunk.replace(/\s+/g, ' ').trim()
+    if (!cleanChunk) continue
+
+    if (firstProseX === null) firstProseX = item.x
+    if (text.length > 0) {
+      const gap = prevRight !== null ? item.x - prevRight : 0
+      if (!text.endsWith(' ') && (leadingSpace || gap > fontSize * 0.18)) {
+        text += ' '
+      }
+    }
+    text += cleanChunk
+    prevRight = estimateItemRight(item, fontSize)
+  }
+
+  const trimmed = text.replace(/\s+/g, ' ').trim()
+  if (!trimmed || firstProseX === null) return null
+
+  return {
+    y,
+    x: firstProseX,
+    text: trimmed,
+    fontSize: avgFontSize,
+    isBold,
+    isMono: false,
+    zoneId,
+  }
+}
+
+function partitionRowIntoSegments(
+  rowItems: readonly PdfRawTextItem[],
+  rowFontSize: number,
+): PdfHorizontalSegment[] {
+  const sorted = rowItems.slice().sort((a, b) => a.x - b.x)
+  const segments: PdfHorizontalSegment[] = []
+  const baseSplitGap = Math.max(rowFontSize * 1.8, 16)
+
+  for (const item of sorted) {
+    const itemFontSize = estimateItemFontSize(item)
+    const itemRight = estimateItemRight(item, itemFontSize)
+    const prevSeg = segments.at(-1)
+    const hasInk = /\S/.test(item.str)
+
+    if (!prevSeg) {
+      if (!hasInk) continue
+      segments.push({
+        items: [item],
+        x0: item.x,
+        x1: itemRight,
+        fontSize: itemFontSize,
+        isMono: isMonospaceFont(item.fontName, item.fontFamily),
+        textHint: item.str.trim(),
+      })
+      continue
+    }
+
+    const gap = item.x - prevSeg.x1
+    const keepHangingWithRight =
+      gap <= rowFontSize * 4 && isHangingListMarker(prevSeg.textHint)
+
+    if (hasInk && gap > baseSplitGap && !keepHangingWithRight) {
+      segments.push({
+        items: [item],
+        x0: item.x,
+        x1: itemRight,
+        fontSize: itemFontSize,
+        isMono: isMonospaceFont(item.fontName, item.fontFamily),
+        textHint: item.str.trim(),
+      })
+      continue
+    }
+
+    prevSeg.items.push(item)
+    if (hasInk) {
+      prevSeg.x1 = Math.max(prevSeg.x1, itemRight)
+      prevSeg.textHint = prevSeg.textHint
+        ? `${prevSeg.textHint} ${item.str.trim()}`
+        : item.str.trim()
+      if (!isMonospaceFont(item.fontName, item.fontFamily)) {
+        prevSeg.isMono = false
+      }
+    }
+  }
+
+  return segments
+}
+
+function clusterItemsIntoYRows(items: readonly PdfRawTextItem[]): PdfYRow[] {
   const nonEmpty = items.filter((item) => item.str && item.str.length > 0)
   if (nonEmpty.length === 0) return []
 
@@ -998,7 +1397,7 @@ function groupPdfPageItemsIntoLines(
   }> = []
 
   for (const item of sortedByY) {
-    const fontSize = item.fontSize > 0 ? item.fontSize : item.height || 12
+    const fontSize = estimateItemFontSize(item)
     const target = clusters.find((cluster) => {
       const tol = Math.max(2, Math.min(fontSize, cluster.avgFontSize) * 0.45)
       return Math.abs(item.y - cluster.y) <= tol
@@ -1014,73 +1413,384 @@ function groupPdfPageItemsIntoLines(
 
   clusters.sort((a, b) => b.y - a.y)
 
-  const lines: PdfLine[] = []
+  const rows: PdfYRow[] = []
   for (const cluster of clusters) {
-    const rowItems = cluster.items.slice().sort((a, b) => a.x - b.x)
-    let text = ''
-    let prevRight: number | null = null
-    let totalChars = 0
-    let weightedFontSize = 0
-    let boldChars = 0
-    let monoChars = 0
+    const line = buildPdfLineFromItems(cluster.items, cluster.y, 0)
+    if (!line) continue
+    const segments = partitionRowIntoSegments(cluster.items, line.fontSize)
+    if (segments.length === 0) continue
+    rows.push({
+      y: cluster.y,
+      avgFontSize: line.fontSize,
+      items: cluster.items,
+      line,
+      segments,
+    })
+  }
+  return rows
+}
 
-    for (const item of rowItems) {
-      const chunk = item.str
-      if (!chunk.trim()) {
-        if (text && !text.endsWith(' ')) {
-          text += ' '
-        }
-        prevRight = item.x + Math.max(0, item.width)
-        continue
+interface EvaluatedBand {
+  kind: 'spanning' | 'band'
+  rows: PdfYRow[]
+  validMultiColumn: boolean
+  leftSegCount: number
+  rightSegCount: number
+  leftRowCount: number
+  rightRowCount: number
+  bothRowCount: number
+  gutter: number
+}
+
+function evaluateCandidateSplit(
+  rows: readonly PdfYRow[],
+  splitX: number,
+  medianFontSize: number,
+): {
+  bands: EvaluatedBand[]
+  score: number
+  minGutter: number
+} | null {
+  const minGutterThreshold = Math.max(12, medianFontSize * 1.2)
+  const minColWidth = Math.max(28, medianFontSize * 2.4)
+
+  const rowClasses = rows.map((row) => {
+    const spanning = row.segments.some(
+      (seg) => seg.x0 < splitX - 1 && seg.x1 > splitX + 1,
+    )
+    if (spanning) {
+      return {
+        row,
+        kind: 'spanning' as const,
+        left: [] as PdfHorizontalSegment[],
+        right: [] as PdfHorizontalSegment[],
       }
+    }
+    const left = row.segments.filter((seg) => seg.x1 <= splitX + 1)
+    const right = row.segments.filter((seg) => seg.x0 >= splitX - 1)
+    if (left.length > 0 && right.length > 0) {
+      return { row, kind: 'both' as const, left, right }
+    }
+    if (left.length > 0) {
+      return { row, kind: 'left' as const, left, right }
+    }
+    return { row, kind: 'right' as const, left, right }
+  })
 
-      const fontSize = item.fontSize > 0 ? item.fontSize : item.height || 12
-      const leadingSpace = /^\s/.test(chunk)
-      const cleanChunk = chunk.replace(/\s+/g, ' ').trim()
-      if (!cleanChunk) continue
+  const bands: EvaluatedBand[] = []
+  let idx = 0
+  let totalScore = 0
+  let minGutter = Infinity
 
-      if (text.length > 0) {
-        const gap = prevRight !== null ? item.x - prevRight : 0
-        if (!text.endsWith(' ') && (leadingSpace || gap > fontSize * 0.18)) {
-          text += ' '
-        }
+  while (idx < rowClasses.length) {
+    if (rowClasses[idx].kind === 'spanning') {
+      const spanRows: PdfYRow[] = []
+      while (idx < rowClasses.length && rowClasses[idx].kind === 'spanning') {
+        spanRows.push(rowClasses[idx].row)
+        idx += 1
       }
-      text += cleanChunk
-      prevRight = item.x + Math.max(0, item.width)
-
-      const charCount = cleanChunk.length
-      totalChars += charCount
-      weightedFontSize += fontSize * charCount
-      if (isBoldFont(item.fontName, item.fontFamily)) boldChars += charCount
-      if (isMonospaceFont(item.fontName, item.fontFamily))
-        monoChars += charCount
+      bands.push({
+        kind: 'spanning',
+        rows: spanRows,
+        validMultiColumn: false,
+        leftSegCount: 0,
+        rightSegCount: 0,
+        leftRowCount: 0,
+        rightRowCount: 0,
+        bothRowCount: 0,
+        gutter: 0,
+      })
+      continue
     }
 
-    const trimmed = text.replace(/\s+/g, ' ').trim()
-    if (!trimmed || totalChars === 0) continue
+    const slice: typeof rowClasses = []
+    while (idx < rowClasses.length && rowClasses[idx].kind !== 'spanning') {
+      slice.push(rowClasses[idx])
+      idx += 1
+    }
 
-    lines.push({
-      y: cluster.y,
-      x: rowItems[0].x,
-      text: trimmed,
-      fontSize: weightedFontSize / totalChars,
-      isBold: boldChars / totalChars >= 0.65,
-      isMono: monoChars / totalChars >= 0.7,
+    let leftSegCount = 0
+    let rightSegCount = 0
+    let leftRowCount = 0
+    let rightRowCount = 0
+    let bothRowCount = 0
+    let hasProse = false
+    let minLeftX = Infinity
+    let maxLeftX = -Infinity
+    let minRightX = Infinity
+    let maxRightX = -Infinity
+    let leftMinY = Infinity
+    let leftMaxY = -Infinity
+    let rightMinY = Infinity
+    let rightMaxY = -Infinity
+
+    for (const entry of slice) {
+      if (entry.kind === 'both') bothRowCount += 1
+      if (entry.left.length > 0) {
+        leftRowCount += 1
+        leftMinY = Math.min(leftMinY, entry.row.y)
+        leftMaxY = Math.max(leftMaxY, entry.row.y)
+        for (const seg of entry.left) {
+          leftSegCount += 1
+          if (!seg.isMono) hasProse = true
+          minLeftX = Math.min(minLeftX, seg.x0)
+          maxLeftX = Math.max(maxLeftX, seg.x1)
+        }
+      }
+      if (entry.right.length > 0) {
+        rightRowCount += 1
+        rightMinY = Math.min(rightMinY, entry.row.y)
+        rightMaxY = Math.max(rightMaxY, entry.row.y)
+        for (const seg of entry.right) {
+          rightSegCount += 1
+          if (!seg.isMono) hasProse = true
+          minRightX = Math.min(minRightX, seg.x0)
+          maxRightX = Math.max(maxRightX, seg.x1)
+        }
+      }
+    }
+
+    const gutter =
+      leftSegCount > 0 && rightSegCount > 0 ? minRightX - maxLeftX : 0
+    const leftWidth = leftSegCount > 0 ? maxLeftX - minLeftX : 0
+    const rightWidth = rightSegCount > 0 ? maxRightX - minRightX : 0
+    const yOverlaps =
+      bothRowCount >= 1 ||
+      Math.min(leftMaxY, rightMaxY) >=
+        Math.max(leftMinY, rightMinY) - medianFontSize * 0.6
+    const denseEnough =
+      (leftRowCount >= 2 && rightRowCount >= 2) ||
+      (bothRowCount >= 1 &&
+        ((leftRowCount >= 2 && rightWidth >= 70) ||
+          (rightRowCount >= 2 && leftWidth >= 70)))
+
+    const validMultiColumn =
+      hasProse &&
+      gutter >= minGutterThreshold &&
+      leftWidth >= minColWidth &&
+      rightWidth >= minColWidth &&
+      yOverlaps &&
+      denseEnough
+
+    if (validMultiColumn) {
+      totalScore += leftRowCount + rightRowCount + bothRowCount * 2
+      minGutter = Math.min(minGutter, gutter)
+    }
+
+    bands.push({
+      kind: 'band',
+      rows: slice.map((entry) => entry.row),
+      validMultiColumn,
+      leftSegCount,
+      rightSegCount,
+      leftRowCount,
+      rightRowCount,
+      bothRowCount,
+      gutter,
     })
   }
 
-  return lines
+  if (totalScore === 0) return null
+  return { bands, score: totalScore, minGutter }
 }
 
-function computeBodyFontSize(pages: readonly PdfLine[][]): number {
+function splitRowsIntoColumnOrderedLines(
+  rows: readonly PdfYRow[],
+  allocZoneId: () => number,
+  depth = 0,
+): PdfLine[] {
+  if (rows.length === 0) return []
+
+  const emitSingleColumn = (slice: readonly PdfYRow[]): PdfLine[] => {
+    const zoneId = allocZoneId()
+    const out: PdfLine[] = []
+    for (const row of slice) {
+      const rebuilt = buildPdfLineFromItems(row.items, row.y, zoneId)
+      if (rebuilt) out.push(rebuilt)
+    }
+    return out
+  }
+
+  if (rows.length < 2 || depth >= 3) {
+    return emitSingleColumn(rows)
+  }
+
+  const allSegments = rows.flatMap((row) => row.segments)
+  if (allSegments.length < 2) {
+    return emitSingleColumn(rows)
+  }
+
+  let minX = Infinity
+  let maxX = -Infinity
+  for (const seg of allSegments) {
+    minX = Math.min(minX, seg.x0)
+    maxX = Math.max(maxX, seg.x1)
+  }
+  const spanWidth = maxX - minX
+  if (spanWidth < 160) {
+    return emitSingleColumn(rows)
+  }
+
+  const fontSizes = rows
+    .map((r) => r.avgFontSize)
+    .slice()
+    .sort((a, b) => a - b)
+  const medianFontSize = fontSizes[Math.floor(fontSizes.length / 2)] || 12
+  const minMargin = Math.max(28, medianFontSize * 2.4)
+  const lowBound = minX + Math.max(spanWidth * 0.2, minMargin)
+  const highBound = maxX - Math.max(spanWidth * 0.2, minMargin)
+  if (lowBound >= highBound) {
+    return emitSingleColumn(rows)
+  }
+
+  const rawCandidates: number[] = []
+  const minGutterThreshold = Math.max(12, medianFontSize * 1.2)
+  for (const row of rows) {
+    for (let i = 0; i < row.segments.length - 1; i++) {
+      const gap = row.segments[i + 1].x0 - row.segments[i].x1
+      if (gap >= minGutterThreshold) {
+        rawCandidates.push((row.segments[i].x1 + row.segments[i + 1].x0) / 2)
+      }
+    }
+  }
+
+  const edges = Array.from(
+    new Set(allSegments.flatMap((seg) => [seg.x0, seg.x1])),
+  ).sort((a, b) => a - b)
+  for (let i = 0; i < edges.length - 1; i++) {
+    if (edges[i + 1] - edges[i] >= 4) {
+      rawCandidates.push((edges[i] + edges[i + 1]) / 2)
+    }
+  }
+  for (const seg of allSegments) {
+    rawCandidates.push(seg.x1 + minGutterThreshold * 0.5)
+  }
+
+  const deduped = new Map<number, number>()
+  for (const candidate of rawCandidates) {
+    if (candidate < lowBound || candidate > highBound) continue
+    const bucket = Math.round(candidate / 3)
+    if (!deduped.has(bucket)) {
+      deduped.set(bucket, candidate)
+    }
+  }
+
+  const centerX = (minX + maxX) / 2
+  let bestSplitX: number | null = null
+  let bestEval: {
+    bands: EvaluatedBand[]
+    score: number
+    minGutter: number
+  } | null = null
+
+  for (const splitX of deduped.values()) {
+    const evaluated = evaluateCandidateSplit(rows, splitX, medianFontSize)
+    if (!evaluated) continue
+    if (!bestEval) {
+      bestSplitX = splitX
+      bestEval = evaluated
+      continue
+    }
+    if (evaluated.score !== bestEval.score) {
+      if (evaluated.score > bestEval.score) {
+        bestSplitX = splitX
+        bestEval = evaluated
+      }
+      continue
+    }
+    if (Math.abs(evaluated.minGutter - bestEval.minGutter) > 1) {
+      if (evaluated.minGutter > bestEval.minGutter) {
+        bestSplitX = splitX
+        bestEval = evaluated
+      }
+      continue
+    }
+    if (
+      bestSplitX !== null &&
+      Math.abs(splitX - centerX) < Math.abs(bestSplitX - centerX)
+    ) {
+      bestSplitX = splitX
+      bestEval = evaluated
+    }
+  }
+
+  if (bestSplitX === null || !bestEval) {
+    return emitSingleColumn(rows)
+  }
+
+  const result: PdfLine[] = []
+  let pendingSingleRows: PdfYRow[] = []
+
+  const flushPendingSingle = () => {
+    if (pendingSingleRows.length === 0) return
+    result.push(...emitSingleColumn(pendingSingleRows))
+    pendingSingleRows = []
+  }
+
+  for (const band of bestEval.bands) {
+    if (!band.validMultiColumn) {
+      pendingSingleRows.push(...band.rows)
+      continue
+    }
+
+    flushPendingSingle()
+
+    const leftRows: PdfYRow[] = []
+    const rightRows: PdfYRow[] = []
+
+    for (const row of band.rows) {
+      const leftSegs = row.segments.filter((seg) => seg.x1 <= bestSplitX + 1)
+      if (leftSegs.length > 0) {
+        const leftItems = leftSegs.flatMap((seg) => seg.items)
+        const leftLine = buildPdfLineFromItems(leftItems, row.y, 0)
+        if (leftLine) {
+          leftRows.push({
+            y: row.y,
+            avgFontSize: leftLine.fontSize,
+            items: leftItems,
+            line: leftLine,
+            segments: leftSegs,
+          })
+        }
+      }
+
+      const rightSegs = row.segments.filter((seg) => seg.x0 >= bestSplitX - 1)
+      if (rightSegs.length > 0) {
+        const rightItems = rightSegs.flatMap((seg) => seg.items)
+        const rightLine = buildPdfLineFromItems(rightItems, row.y, 0)
+        if (rightLine) {
+          rightRows.push({
+            y: row.y,
+            avgFontSize: rightLine.fontSize,
+            items: rightItems,
+            line: rightLine,
+            segments: rightSegs,
+          })
+        }
+      }
+    }
+
+    result.push(
+      ...splitRowsIntoColumnOrderedLines(leftRows, allocZoneId, depth + 1),
+    )
+    result.push(
+      ...splitRowsIntoColumnOrderedLines(rightRows, allocZoneId, depth + 1),
+    )
+  }
+
+  flushPendingSingle()
+  return result
+}
+
+function computeBodyFontSize(pages: readonly PdfYRow[][]): number {
   const buckets = new Map<number, number>()
   let totalWeight = 0
 
-  for (const lines of pages) {
-    for (const line of lines) {
-      if (line.isMono) continue
-      const rounded = Math.round(line.fontSize * 2) / 2
-      const weight = line.text.length
+  for (const rows of pages) {
+    for (const row of rows) {
+      if (row.line.isMono) continue
+      const rounded = Math.round(row.line.fontSize * 2) / 2
+      const weight = row.line.text.length
       buckets.set(rounded, (buckets.get(rounded) ?? 0) + weight)
       totalWeight += weight
     }
@@ -1098,40 +1808,178 @@ function computeBodyFontSize(pages: readonly PdfLine[][]): number {
 }
 
 function normalizeRunningHeaderKey(text: string): string {
-  return text.toLowerCase().replace(/\d+/g, '#').replace(/\s+/g, ' ').trim()
+  const cleaned = text.replace(/\s+/g, ' ').trim().toLowerCase()
+  if (!cleaned) return ''
+
+  // Standalone page number: "1", "- 2 -", "| 3 |", "[4]"
+  if (/^(?:[-–—•·|[]\s*)?\d{1,4}(?:\s*[-–—•·|\]]+)?$/.test(cleaned)) {
+    return '__page_num__'
+  }
+  // Explicit "Page 1 of 4", "1 / 4", "Page 3", "p. 3"
+  if (/^(?:(?:page|p\.?)\s+)?\d{1,4}\s*(?:of|\/)\s*\d{1,4}$/.test(cleaned)) {
+    return '__page_num_of__'
+  }
+  if (/^(?:page|p\.?)\s+\d{1,4}$/.test(cleaned)) {
+    return '__page_num__'
+  }
+  // Running title + separator ("|", "-", "–", "—", "•", "·") + page number
+  const trailingSep =
+    /^(.+?)\s*(?:\||[-–—•·])\s*(?:(?:page|p\.?)\s*)?\d{1,4}(?:\s*(?:of|\/)\s*\d{1,4})?$/.exec(
+      cleaned,
+    )
+  if (trailingSep && trailingSep[1].trim()) {
+    return `${trailingSep[1].trim()} | __page__`
+  }
+  // Running title + explicit "page N" / "p. N"
+  const trailingWord =
+    /^(.+?)\s+(?:page|p\.?)\s+\d{1,4}(?:\s*(?:of|\/)\s*\d{1,4})?$/.exec(cleaned)
+  if (trailingWord && trailingWord[1].trim()) {
+    return `${trailingWord[1].trim()} | __page__`
+  }
+  // Leading page number + separator + running title
+  const leadingSep =
+    /^(?:(?:page|p\.?)\s*)?\d{1,4}(?:\s*(?:of|\/)\s*\d{1,4})?\s*(?:\||[-–—•·])\s*(.+)$/.exec(
+      cleaned,
+    )
+  if (leadingSep && leadingSep[1].trim()) {
+    return `__page__ | ${leadingSep[1].trim()}`
+  }
+
+  return cleaned
 }
 
-function stripRepeatingRunningHeadersAndFooters(pages: PdfLine[][]): void {
+function runningMarginKeyForRow(row: PdfYRow): string {
+  const direct = normalizeRunningHeaderKey(row.line.text)
+  if (direct.includes('__page')) return direct
+  if (row.segments.length === 2) {
+    const firstKey = normalizeRunningHeaderKey(row.segments[0].textHint)
+    const secondKey = normalizeRunningHeaderKey(row.segments[1].textHint)
+    if (secondKey === '__page_num__' || secondKey === '__page_num_of__') {
+      return `${row.segments[0].textHint.replace(/\s+/g, ' ').trim().toLowerCase()} | __page__`
+    }
+    if (firstKey === '__page_num__' || firstKey === '__page_num_of__') {
+      return `__page__ | ${row.segments[1].textHint.replace(/\s+/g, ' ').trim().toLowerCase()}`
+    }
+  }
+  return direct
+}
+
+interface PdfPageRowSlice {
+  rows: PdfYRow[]
+  pageHeight?: number
+  pageYMin?: number
+}
+
+function stripRepeatingRunningHeadersAndFooters(
+  pages: PdfPageRowSlice[],
+  bodyFontSize: number,
+): void {
   if (pages.length < 3) return
   const threshold = Math.ceil(pages.length * 0.6)
-  const topCounts = new Map<string, number>()
-  const bottomCounts = new Map<string, number>()
 
-  for (const lines of pages) {
-    if (lines.length < 2) continue
-    const top = lines[0].text
-    if (top.length <= 100) {
-      const key = normalizeRunningHeaderKey(top)
-      topCounts.set(key, (topCounts.get(key) ?? 0) + 1)
+  let globalMinY = Infinity
+  let globalMaxY = -Infinity
+  for (const page of pages) {
+    for (const row of page.rows) {
+      globalMinY = Math.min(globalMinY, row.y)
+      globalMaxY = Math.max(globalMaxY, row.y)
     }
-    const bottom = lines[lines.length - 1].text
-    if (bottom.length <= 100) {
-      const key = normalizeRunningHeaderKey(bottom)
-      bottomCounts.set(key, (bottomCounts.get(key) ?? 0) + 1)
+  }
+  const inferredSpan =
+    Number.isFinite(globalMinY) && Number.isFinite(globalMaxY)
+      ? globalMaxY - globalMinY
+      : 0
+
+  const isMarginRowEligible = (
+    page: PdfPageRowSlice,
+    row: PdfYRow,
+    edge: 'top' | 'bottom',
+  ): boolean => {
+    if (row.line.text.length > 100) return false
+    // Preserve headings and bold section headers even near top/bottom edges
+    if (row.line.fontSize > bodyFontSize * 1.05) return false
+    if (row.line.isBold && row.line.fontSize >= bodyFontSize) return false
+
+    if (page.pageHeight && page.pageHeight > 0) {
+      const yMin = page.pageYMin ?? 0
+      const topLimit = yMin + page.pageHeight * 0.9
+      const bottomLimit = yMin + page.pageHeight * 0.1
+      return edge === 'top' ? row.y >= topLimit : row.y <= bottomLimit
+    }
+
+    if (inferredSpan < 200) return false
+    const marginDepth = Math.max(24, inferredSpan * 0.1)
+    return edge === 'top'
+      ? globalMaxY - row.y <= marginDepth
+      : row.y - globalMinY <= marginDepth
+  }
+
+  interface MarginKeyStats {
+    count: number
+    minY: number
+    maxY: number
+  }
+  const topStats = new Map<string, MarginKeyStats>()
+  const bottomStats = new Map<string, MarginKeyStats>()
+
+  const recordCandidate = (
+    map: Map<string, MarginKeyStats>,
+    key: string,
+    y: number,
+  ) => {
+    if (!key) return
+    const prev = map.get(key)
+    if (prev) {
+      prev.count += 1
+      prev.minY = Math.min(prev.minY, y)
+      prev.maxY = Math.max(prev.maxY, y)
+    } else {
+      map.set(key, { count: 1, minY: y, maxY: y })
     }
   }
 
-  for (const lines of pages) {
-    if (lines.length >= 2) {
-      const topKey = normalizeRunningHeaderKey(lines[0].text)
-      if ((topCounts.get(topKey) ?? 0) >= threshold) {
-        lines.shift()
+  for (const page of pages) {
+    if (page.rows.length < 2) continue
+    const topRow = page.rows[0]
+    if (isMarginRowEligible(page, topRow, 'top')) {
+      recordCandidate(topStats, runningMarginKeyForRow(topRow), topRow.y)
+    }
+    const bottomRow = page.rows[page.rows.length - 1]
+    if (isMarginRowEligible(page, bottomRow, 'bottom')) {
+      recordCandidate(
+        bottomStats,
+        runningMarginKeyForRow(bottomRow),
+        bottomRow.y,
+      )
+    }
+  }
+
+  const isConfirmedMarginRepeat = (
+    stats: MarginKeyStats | undefined,
+  ): boolean =>
+    stats !== undefined &&
+    stats.count >= threshold &&
+    stats.maxY - stats.minY <= 12
+
+  for (const page of pages) {
+    if (page.rows.length >= 2) {
+      const topRow = page.rows[0]
+      if (
+        isMarginRowEligible(page, topRow, 'top') &&
+        isConfirmedMarginRepeat(topStats.get(runningMarginKeyForRow(topRow)))
+      ) {
+        page.rows.shift()
       }
     }
-    if (lines.length >= 2) {
-      const bottomKey = normalizeRunningHeaderKey(lines[lines.length - 1].text)
-      if ((bottomCounts.get(bottomKey) ?? 0) >= threshold) {
-        lines.pop()
+    if (page.rows.length >= 2) {
+      const bottomRow = page.rows[page.rows.length - 1]
+      if (
+        isMarginRowEligible(page, bottomRow, 'bottom') &&
+        isConfirmedMarginRepeat(
+          bottomStats.get(runningMarginKeyForRow(bottomRow)),
+        )
+      ) {
+        page.rows.pop()
       }
     }
   }
@@ -1152,9 +2000,17 @@ function parseBulletPrefix(text: string): string | null {
   return null
 }
 
-function parseOrderedPrefix(text: string): string | null {
-  const match = /^(?:\(\d{1,3}\)|\d{1,3}[.)])\s+(.+)$/.exec(text)
-  return match ? match[1].trim() : null
+function parseOrderedPrefix(
+  text: string,
+): { start: number; text: string } | null {
+  const match = /^(?:\((\d{1,3})\)|(\d{1,3})[.)])\s+(.+)$/.exec(text)
+  if (!match) return null
+  const numStr = match.slice(1, 3).find(Boolean)
+  const body = match[3].trim()
+  if (!numStr || !body) return null
+  const start = Number.parseInt(numStr, 10)
+  if (!Number.isFinite(start) || start < 0) return null
+  return { start, text: body }
 }
 
 function detectHeadingLevel(
@@ -1176,7 +2032,7 @@ function detectHeadingLevel(
     if (ratio >= 1.14) return 3
   }
 
-  if (parseOrderedPrefix(line.text)) {
+  if (parseOrderedPrefix(line.text) !== null) {
     return null
   }
 
@@ -1198,11 +2054,15 @@ export function extractPdfStructuredBlocks(pages: readonly PdfRawPageInput[]): {
   codeBlockCount: number
   plainText: string
 } {
-  const pageLines = pages
-    .map((page) => groupPdfPageItemsIntoLines(page.items))
-    .filter((lines) => lines.length > 0)
+  const pageRowSlices: PdfPageRowSlice[] = pages
+    .map((page) => ({
+      rows: clusterItemsIntoYRows(page.items),
+      pageHeight: page.pageHeight,
+      pageYMin: page.pageYMin,
+    }))
+    .filter((slice) => slice.rows.length > 0)
 
-  if (pageLines.length === 0) {
+  if (pageRowSlices.length === 0) {
     return {
       blocks: [],
       headingCount: 0,
@@ -1212,9 +2072,21 @@ export function extractPdfStructuredBlocks(pages: readonly PdfRawPageInput[]): {
     }
   }
 
-  stripRepeatingRunningHeadersAndFooters(pageLines)
-  const nonEmptyPages = pageLines.filter((lines) => lines.length > 0)
-  const bodyFontSize = computeBodyFontSize(nonEmptyPages)
+  const bodyFontSize = computeBodyFontSize(
+    pageRowSlices.map((slice) => slice.rows),
+  )
+  stripRepeatingRunningHeadersAndFooters(pageRowSlices, bodyFontSize)
+
+  let nextZone = 0
+  const allocZoneId = () => {
+    const id = nextZone
+    nextZone += 1
+    return id
+  }
+
+  const nonEmptyPages = pageRowSlices
+    .map((slice) => splitRowsIntoColumnOrderedLines(slice.rows, allocZoneId))
+    .filter((lines) => lines.length > 0)
 
   const blocks: PdfExtractedBlock[] = []
   let headingCount = 0
@@ -1235,12 +2107,13 @@ export function extractPdfStructuredBlocks(pages: readonly PdfRawPageInput[]): {
     } | null = null
     let currentList: {
       ordered: boolean
+      start?: number
       items: string[]
       lastY: number
       fontSize: number
     } | null = null
     let currentCode: {
-      lines: string[]
+      lines: Array<{ x: number; text: string; charWidth: number }>
       lastY: number
       fontSize: number
     } | null = null
@@ -1279,6 +2152,11 @@ export function extractPdfStructuredBlocks(pages: readonly PdfRawPageInput[]): {
       blocks.push({
         type: 'list',
         ordered: currentList.ordered,
+        ...(currentList.ordered &&
+        typeof currentList.start === 'number' &&
+        currentList.start !== 1
+          ? { start: currentList.start }
+          : {}),
         items: currentList.items,
       })
       listCount += 1
@@ -1291,7 +2169,25 @@ export function extractPdfStructuredBlocks(pages: readonly PdfRawPageInput[]): {
         currentCode = null
         return
       }
-      const joined = currentCode.lines.join('\n')
+      let baseX = Infinity
+      const widths: number[] = []
+      for (const entry of currentCode.lines) {
+        baseX = Math.min(baseX, entry.x)
+        if (entry.charWidth > 0) widths.push(entry.charWidth)
+      }
+      widths.sort((a, b) => a - b)
+      const blockCharWidth =
+        widths[Math.floor(widths.length / 2)] || currentCode.fontSize * 0.6
+
+      const formattedLines = currentCode.lines.map((entry) => {
+        const offsetPx = Math.max(0, entry.x - baseX)
+        const offsetSpaces =
+          offsetPx > blockCharWidth * 0.4
+            ? Math.round(offsetPx / blockCharWidth)
+            : 0
+        return `${' '.repeat(offsetSpaces)}${entry.text}`
+      })
+      const joined = formattedLines.join('\n')
       blocks.push({ type: 'code', text: joined })
       codeBlockCount += 1
       plainChunks.push(joined)
@@ -1308,23 +2204,37 @@ export function extractPdfStructuredBlocks(pages: readonly PdfRawPageInput[]): {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
       const prevLine = i > 0 ? lines[i - 1] : null
-      const gapAbove = prevLine ? prevLine.y - line.y : null
+      const jumpedColumnOrUpward =
+        prevLine !== null &&
+        (prevLine.zoneId !== line.zoneId ||
+          prevLine.y < line.y - Math.max(2, line.fontSize * 0.5))
+      if (jumpedColumnOrUpward) {
+        flushAll()
+      }
+      const gapAbove =
+        prevLine && !jumpedColumnOrUpward ? prevLine.y - line.y : null
 
       if (line.isMono) {
         flushHeading()
         flushParagraph()
         flushList()
+        const codeLine = {
+          x: line.x,
+          text: line.rawCodeText ?? line.text,
+          charWidth: line.charWidth ?? line.fontSize * 0.6,
+        }
         if (
           currentCode &&
+          currentCode.lastY - line.y >= -2 &&
           currentCode.lastY - line.y <=
             Math.max(line.fontSize, currentCode.fontSize) * 2.1
         ) {
-          currentCode.lines.push(line.text)
+          currentCode.lines.push(codeLine)
           currentCode.lastY = line.y
         } else {
           flushCode()
           currentCode = {
-            lines: [line.text],
+            lines: [codeLine],
             lastY: line.y,
             fontSize: line.fontSize,
           }
@@ -1346,6 +2256,7 @@ export function extractPdfStructuredBlocks(pages: readonly PdfRawPageInput[]): {
         if (
           currentHeading &&
           currentHeading.level === headingLevel &&
+          currentHeading.lastY - line.y >= -2 &&
           currentHeading.lastY - line.y <= currentHeading.fontSize * 1.6
         ) {
           currentHeading.text = joinWrappedText(currentHeading.text, line.text)
@@ -1383,18 +2294,24 @@ export function extractPdfStructuredBlocks(pages: readonly PdfRawPageInput[]): {
         continue
       }
 
-      const orderedText = parseOrderedPrefix(line.text)
-      if (orderedText !== null) {
+      const orderedMatch = parseOrderedPrefix(line.text)
+      if (orderedMatch !== null) {
         flushParagraph()
-        if (currentList && currentList.ordered) {
-          currentList.items.push(orderedText)
+        if (
+          currentList &&
+          currentList.ordered &&
+          currentList.start !== undefined &&
+          orderedMatch.start === currentList.start + currentList.items.length
+        ) {
+          currentList.items.push(orderedMatch.text)
           currentList.lastY = line.y
           currentList.fontSize = line.fontSize
         } else {
           flushList()
           currentList = {
             ordered: true,
-            items: [orderedText],
+            start: orderedMatch.start,
+            items: [orderedMatch.text],
             lastY: line.y,
             fontSize: line.fontSize,
           }
@@ -1404,6 +2321,7 @@ export function extractPdfStructuredBlocks(pages: readonly PdfRawPageInput[]): {
 
       if (
         currentList &&
+        currentList.lastY - line.y >= -2 &&
         currentList.lastY - line.y <=
           Math.max(line.fontSize, currentList.fontSize) * 1.45
       ) {
@@ -1420,6 +2338,7 @@ export function extractPdfStructuredBlocks(pages: readonly PdfRawPageInput[]): {
 
       if (
         currentParagraph &&
+        currentParagraph.lastY - line.y >= -2 &&
         currentParagraph.lastY - line.y <=
           Math.max(line.fontSize, currentParagraph.fontSize) * 1.55
       ) {
@@ -1536,6 +2455,15 @@ export async function importPdfToMarble(
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
       const page = await pdf.getPage(pageNumber)
       try {
+        const viewport = page.getViewport({ scale: 1 })
+        const view =
+          Array.isArray(page.view) && page.view.length === 4
+            ? page.view
+            : [0, 0, viewport.width, viewport.height]
+        const pageWidth = Math.abs(view[2] - view[0]) || viewport.width
+        const pageHeight = Math.abs(view[3] - view[1]) || viewport.height
+        const pageYMin = Math.min(view[1], view[3])
+
         const textContent = await page.getTextContent()
         const styles = textContent.styles as Record<
           string,
@@ -1572,7 +2500,13 @@ export async function importPdfToMarble(
             hasEOL: entry.hasEOL,
           })
         }
-        rawPages.push({ pageNumber, items: pageItems })
+        rawPages.push({
+          pageNumber,
+          items: pageItems,
+          pageWidth,
+          pageHeight,
+          pageYMin,
+        })
       } finally {
         page.cleanup()
       }
@@ -1635,12 +2569,16 @@ export async function importPdfToMarble(
 
       if (block.type === 'list') {
         const tag = block.ordered ? 'ol' : 'ul'
+        const startAttr =
+          block.ordered && typeof block.start === 'number' && block.start !== 1
+            ? ` start="${String(block.start)}"`
+            : ''
         const itemsHtml = block.items
           .map((item) => `<li>${escapeText(item)}</li>`)
           .join('')
         if (!firstParagraph && block.items[0]) firstParagraph = block.items[0]
         blocksHtml.push(
-          `<${tag} data-marble-id="${ids.nextBlockId()}">${itemsHtml}</${tag}>`,
+          `<${tag} data-marble-id="${ids.nextBlockId()}"${startAttr}>${itemsHtml}</${tag}>`,
         )
         continue
       }
@@ -1759,7 +2697,7 @@ export function retitleImportedMarbleDraft(
     ) {
       nextHtml = nextHtml.replace(
         docTitleRe,
-        `<h1${attrs}>${escapeText(cleanTitle)}</h1>`,
+        () => `<h1${attrs}>${escapeText(cleanTitle)}</h1>`,
       )
     }
   }
