@@ -169,6 +169,30 @@ describe('rankCommandItems', () => {
     expect(ranked[0].item.id).toBe('action:ai')
   })
 
+  it('preserves explicit labelRanges (including empty array) when alwaysMatch is true', () => {
+    const bodyOnlyHit = makeItem({
+      id: 'search:doc-body',
+      section: 'drive-search',
+      label: 'Scaling Bench: Argon vs Flash',
+      alwaysMatch: true,
+      score: 2800,
+      labelRanges: [],
+    })
+    const scoredEmpty = scoreCommandItem('argon', bodyOnlyHit)
+    expect(scoredEmpty).toEqual({ matchScore: 2800, labelRanges: [] })
+
+    const titleHit = makeItem({
+      id: 'search:doc-title',
+      section: 'drive-search',
+      label: 'Scaling Bench: Argon vs Flash',
+      alwaysMatch: true,
+      score: 2800,
+      labelRanges: [[15, 20]],
+    })
+    const scoredTitle = scoreCommandItem('argon', titleHit)
+    expect(scoredTitle).toEqual({ matchScore: 2800, labelRanges: [[15, 20]] })
+  })
+
   it('deduplicates items with the same id by keeping the best match score', () => {
     const low = makeItem({
       id: 'doc-1',

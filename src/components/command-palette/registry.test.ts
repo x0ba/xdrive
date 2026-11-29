@@ -196,4 +196,38 @@ describe('executeCommandSources', () => {
     expect(debouncedGetItems).not.toHaveBeenCalled()
     expect(onUpdate).toHaveBeenCalledTimes(1)
   })
+
+  it('skips debounce delay for source ids passed in immediateSourceIds', async () => {
+    const getItems = vi.fn(() => [
+      {
+        id: 'immediate-1',
+        label: 'Immediate Result',
+        section: 'drive-search',
+        alwaysMatch: true,
+        score: 2500,
+        onSelect: () => {},
+      },
+    ])
+    const slowSource: CommandSource = {
+      id: 'external:drive-search',
+      label: 'Drive Search',
+      priority: 85,
+      debounceMs: 5000,
+      getItems,
+    }
+
+    const start = Date.now()
+    const state = await executeCommandSources(
+      [slowSource],
+      'telemetry',
+      makeContext(),
+      {
+        onUpdate: () => {},
+        immediateSourceIds: new Set(['external:drive-search']),
+      },
+    )
+    expect(Date.now() - start).toBeLessThan(200)
+    expect(getItems).toHaveBeenCalledTimes(1)
+    expect(state.items.map((entry) => entry.item.id)).toEqual(['immediate-1'])
+  })
 })

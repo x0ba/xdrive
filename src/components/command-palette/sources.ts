@@ -543,6 +543,7 @@ export function createActionsSource(
               href: '/chat',
               shortcut: ['↵'],
               alwaysMatch: true,
+              isFallback: true,
               score: 12,
               keywords: ['ai', 'prompt', 'chat', 'ask'],
               onSelect: () => deps.onStartAiPrompt(trimmed),

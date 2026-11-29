@@ -457,11 +457,12 @@ export function scoreCommandItem(
   }
 
   if (item.alwaysMatch) {
-    const labelMatch = fuzzyMatch(normalized, item.label)
+    const labelMatch =
+      item.labelRanges === undefined ? fuzzyMatch(normalized, item.label) : null
     return {
       matchScore:
         item.score !== undefined ? item.score : (labelMatch?.score ?? 0),
-      labelRanges: labelMatch?.ranges ?? [],
+      labelRanges: item.labelRanges ?? labelMatch?.ranges ?? [],
     }
   }
 

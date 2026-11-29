@@ -137,7 +137,10 @@ export async function executeCommandSources(
   sources: ReadonlyArray<CommandSource>,
   query: string,
   ctx: CommandContext,
-  callbacks: { onUpdate: (state: CommandQueryState) => void },
+  callbacks: {
+    onUpdate: (state: CommandQueryState) => void
+    immediateSourceIds?: ReadonlySet<string>
+  },
 ): Promise<CommandQueryState> {
   const trimmed = normalizeQuery(query)
   const orderedSources = sources.slice().sort((a, b) => b.priority - a.priority)
@@ -171,7 +174,11 @@ export async function executeCommandSources(
       continue
     }
 
-    if (source.debounceMs && source.debounceMs > 0) {
+    if (
+      source.debounceMs &&
+      source.debounceMs > 0 &&
+      !callbacks.immediateSourceIds?.has(source.id)
+    ) {
       pendingIds.add(source.id)
       asyncTasks.push({ source })
       continue
