@@ -4049,3 +4049,155 @@ export const LocalNamedVersion: Story = {
     expect(labels[0]).toBeVisible()
   },
 }
+
+/**
+ * In local mode, closing and reopening Version history keeps named snapshots viewable,
+ * restoring actually reverts the document, and creates an undoable pre-restore snapshot.
+ *
+ * @summary Local mode reopens and restores named versions
+ */
+export const LocalHistoryReopenAndRestore: Story = {
+  name: 'Drive · Local History Reopen & Restore',
+  args: {
+    initialTheme: 'dark',
+    initialNav: 'drive',
+    initialActiveTabId: 'doc-local-history',
+    initialDocs: [LOCAL_NAMED_VERSION_DOC],
+    initialOpenDocIds: ['doc-local-history'],
+    initialMode: 'source',
+    initialAiSidebarOpen: false,
+    syncWithServer: false,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+
+    await userEvent.click(
+      await canvas.findByRole('button', { name: 'History' }),
+    )
+    let history = await canvas.findByRole('region', {
+      name: 'Version history for Local History',
+    })
+    let panel = within(history)
+
+    await userEvent.click(
+      panel.getAllByRole('button', { name: 'Name current version' })[0],
+    )
+    await userEvent.type(panel.getByLabelText('Version label'), 'Before edit')
+    await userEvent.click(panel.getByRole('button', { name: 'Save' }))
+
+    await panel.findByText(
+      'This snapshot matches the current document byte-for-byte.',
+    )
+    expect(
+      panel.queryByText(
+        /Select a version from the timeline to compare it with the current document/i,
+      ),
+    ).toBeNull()
+
+    await userEvent.click(
+      panel.getByRole('button', { name: 'Close version history' }),
+    )
+    await waitFor(() =>
+      expect(
+        canvas.queryByRole('region', {
+          name: 'Version history for Local History',
+        }),
+      ).toBeNull(),
+    )
+
+    const sourceInput = await canvas.findByLabelText<HTMLTextAreaElement>(
+      'Marble HTML5 source',
+    )
+    const bodyStart = sourceInput.value.indexOf('Gate Body')
+    expect(bodyStart).toBeGreaterThan(-1)
+    sourceInput.focus()
+    await userEvent.type(sourceInput, 'Updated Local Body', {
+      initialSelectionStart: bodyStart,
+      initialSelectionEnd: bodyStart + 'Gate Body'.length,
+    })
+    await userEvent.click(canvas.getByRole('button', { name: 'Apply' }))
+    await waitFor(() =>
+      expect(
+        canvas.getByLabelText<HTMLTextAreaElement>('Marble HTML5 source').value,
+      ).toContain('Updated Local Body'),
+    )
+
+    await userEvent.click(canvas.getByRole('button', { name: 'History' }))
+    history = await canvas.findByRole('region', {
+      name: 'Version history for Local History',
+    })
+    panel = within(history)
+    const beforeEditButtons = await panel.findAllByRole('button', {
+      name: /Before edit/,
+    })
+    await userEvent.click(beforeEditButtons[0])
+    expect(
+      panel.queryByText(
+        /Select a version from the timeline to compare it with the current document/i,
+      ),
+    ).toBeNull()
+    await expect(
+      panel.getByRole('tablist', { name: 'Version comparison view' }),
+    ).toBeVisible()
+    await panel.findByText(/Gate Body/)
+    await panel.findByText(/Updated Local Body/)
+
+    await userEvent.click(
+      panel.getByRole('button', { name: 'Restore this version' }),
+    )
+    await panel.findByRole('dialog', { name: 'Restore this version?' })
+    await userEvent.click(
+      panel.getByRole('button', { name: 'Restore version' }),
+    )
+
+    await waitFor(() =>
+      expect(
+        canvas.queryByRole('region', {
+          name: 'Version history for Local History',
+        }),
+      ).toBeNull(),
+    )
+    await waitFor(() =>
+      expect(
+        canvas.getByLabelText<HTMLTextAreaElement>('Marble HTML5 source').value,
+      ).toContain('Gate Body'),
+    )
+    expect(
+      canvas.getByLabelText<HTMLTextAreaElement>('Marble HTML5 source').value,
+    ).not.toContain('Updated Local Body')
+
+    await userEvent.click(canvas.getByRole('button', { name: 'History' }))
+    history = await canvas.findByRole('region', {
+      name: 'Version history for Local History',
+    })
+    panel = within(history)
+    const preRestoreButtons = await panel.findAllByRole('button', {
+      name: /Before restoring "Before edit"/,
+    })
+    expect(preRestoreButtons.length).toBeGreaterThanOrEqual(1)
+    expect(panel.getAllByText('Before edit').length).toBeGreaterThanOrEqual(1)
+    await userEvent.click(preRestoreButtons[0])
+    expect(
+      panel.queryByText(
+        /Select a version from the timeline to compare it with the current document/i,
+      ),
+    ).toBeNull()
+    await expect(
+      panel.getByRole('tablist', { name: 'Version comparison view' }),
+    ).toBeVisible()
+
+    await userEvent.click(
+      panel.getByRole('button', { name: 'Restore this version' }),
+    )
+    await panel.findByRole('dialog', { name: 'Restore this version?' })
+    await userEvent.click(
+      panel.getByRole('button', { name: 'Restore version' }),
+    )
+
+    await waitFor(() =>
+      expect(
+        canvas.getByLabelText<HTMLTextAreaElement>('Marble HTML5 source').value,
+      ).toContain('Updated Local Body'),
+    )
+  },
+}

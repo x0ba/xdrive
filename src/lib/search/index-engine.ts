@@ -480,6 +480,7 @@ export class DriveSearchIndex {
         terms: [],
         results: [],
         total: 0,
+        hasMore: false,
         counts: emptyCounts(),
         tookMs: Math.max(0, Math.round((nowMs() - startMs) * 100) / 100),
         indexedCount: this.size,
@@ -501,6 +502,7 @@ export class DriveSearchIndex {
           terms,
           results: [],
           total: 0,
+          hasMore: false,
           counts: emptyCounts(),
           tookMs: Math.max(0, Math.round((nowMs() - startMs) * 100) / 100),
           indexedCount: this.size,
@@ -669,10 +671,21 @@ export class DriveSearchIndex {
     filtered.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score
       if (b.updatedMs !== a.updatedMs) return b.updatedMs - a.updatedMs
-      return a.entry.title.localeCompare(b.entry.title)
+      const titleCmp = a.entry.title.localeCompare(b.entry.title)
+      if (titleCmp !== 0) return titleCmp
+      return a.entry.key < b.entry.key ? -1 : a.entry.key > b.entry.key ? 1 : 0
     })
 
-    const page = filtered.slice(offset, offset + limit)
+    const excluded =
+      options.excludeKeys && options.excludeKeys.length > 0
+        ? new Set(options.excludeKeys)
+        : null
+    const eligible = excluded
+      ? filtered.filter((item) => !excluded.has(item.entry.key))
+      : filtered
+
+    const page = eligible.slice(offset, offset + limit)
+    const hasMore = offset + page.length < eligible.length
     const results: SearchResultItem[] = page.map(
       ({ entry, score, matchedFields }) => {
         const titleMatches = findHighlightRanges(entry.title, terms)
@@ -713,6 +726,7 @@ export class DriveSearchIndex {
       terms,
       results,
       total: filtered.length,
+      hasMore,
       counts,
       tookMs: Math.max(0, Math.round((nowMs() - startMs) * 100) / 100),
       indexedCount: this.size,

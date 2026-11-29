@@ -63,6 +63,46 @@ function parseOptionalInt(raw: string | null): number | undefined {
   return Number.isFinite(num) ? Math.trunc(num) : undefined
 }
 
+function parseExcludeKeysFromParams(
+  params: URLSearchParams,
+): string[] | undefined {
+  const rawValues = [
+    ...params.getAll('exclude'),
+    ...params.getAll('excludeKeys'),
+  ]
+  if (rawValues.length === 0) return undefined
+
+  const keys = new Set<string>()
+  for (const chunk of rawValues) {
+    for (const part of chunk.split(',')) {
+      const clean = part.trim()
+      if (clean) keys.add(clean)
+    }
+  }
+  return keys.size > 0 ? [...keys] : undefined
+}
+
+function parseExcludeKeysFromUnknown(raw: unknown): string[] | undefined {
+  if (typeof raw === 'string') {
+    const keys = new Set<string>()
+    for (const part of raw.split(',')) {
+      const clean = part.trim()
+      if (clean) keys.add(clean)
+    }
+    return keys.size > 0 ? [...keys] : undefined
+  }
+  if (Array.isArray(raw)) {
+    const keys = new Set<string>()
+    for (const item of raw) {
+      if (typeof item !== 'string') continue
+      const clean = item.trim()
+      if (clean) keys.add(clean)
+    }
+    return keys.size > 0 ? [...keys] : undefined
+  }
+  return undefined
+}
+
 export async function GET({ request }: { request: Request }) {
   try {
     const url = new URL(request.url)
@@ -73,6 +113,7 @@ export async function GET({ request }: { request: Request }) {
       parseBoolFlag(url.searchParams.get('trash'))
     const limit = parseOptionalInt(url.searchParams.get('limit'))
     const offset = parseOptionalInt(url.searchParams.get('offset'))
+    const excludeKeys = parseExcludeKeysFromParams(url.searchParams)
 
     const result = await searchDrive({
       query,
@@ -80,6 +121,7 @@ export async function GET({ request }: { request: Request }) {
       includeTrash,
       limit,
       offset,
+      excludeKeys,
     })
 
     return json({ ok: true, ...result })
@@ -131,6 +173,9 @@ export async function POST({ request }: { request: Request }) {
       typeof body.offset === 'number' && Number.isFinite(body.offset)
         ? Math.trunc(body.offset)
         : undefined
+    const excludeKeys = parseExcludeKeysFromUnknown(
+      body.excludeKeys ?? body.exclude,
+    )
 
     const result = await searchDrive({
       query,
@@ -138,6 +183,7 @@ export async function POST({ request }: { request: Request }) {
       includeTrash,
       limit,
       offset,
+      excludeKeys,
     })
 
     return json({ ok: true, ...result })

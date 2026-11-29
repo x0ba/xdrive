@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { BookmarkPlus, Check, History, RotateCcw, X } from 'lucide-react'
+import { mintLocalVersionId } from '#/lib/marble/local-version-history'
 import type {
   DocumentVersionDetail,
   DocumentVersionSummary,
@@ -88,6 +89,21 @@ export function VersionHistoryPanel({
       return initialVersions[0]?.id ?? null
     })
   }, [initialVersions])
+
+  useEffect(() => {
+    if (!initialLoadedVersions) return
+    setLoadedMap((prev) => {
+      let changed = false
+      const next = { ...prev }
+      for (const [id, detail] of Object.entries(initialLoadedVersions)) {
+        if (next[id] !== detail) {
+          next[id] = detail
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [initialLoadedVersions])
 
   useEffect(() => {
     setDetailError(null)
@@ -185,8 +201,13 @@ export function VersionHistoryPanel({
           }
         }
       } else {
+        const now = nowMs ?? Date.now()
+        const id = mintLocalVersionId(
+          now,
+          new Set(versions.map((item) => item.id)),
+        )
         const created: DocumentVersionDetail = {
-          id: `v-local-${Date.now()}`,
+          id,
           docId,
           slug: fileName.replace(/\.mrbl$/i, ''),
           title,
@@ -194,8 +215,8 @@ export function VersionHistoryPanel({
           kind: 'named',
           trigger: 'manual',
           label: clean,
-          createdAt: new Date(nowMs ?? Date.now()).toISOString(),
-          contentHash: `local-${Date.now()}`,
+          createdAt: new Date(now).toISOString(),
+          contentHash: `local-${now}`,
           byteSize: new TextEncoder().encode(currentSource).byteLength,
           nodeCount: selectedSummary?.nodeCount ?? 0,
           author: 'You',

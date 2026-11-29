@@ -97,3 +97,12 @@ export {
   listVersions,
   restoreVersion,
 } from './version-history-client'
+
+export {
+  createLocalNamedVersion,
+  getLocalVersionDetail,
+  hashLocalVersionSource,
+  mintLocalVersionId,
+  restoreLocalVersion,
+} from './local-version-history'
+export type { LocalDocVersionHistory } from './local-version-history'

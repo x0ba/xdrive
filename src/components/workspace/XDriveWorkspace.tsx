@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { useCanGoBack, useRouter } from '@tanstack/react-router'
 import { LayoutTemplate, Search, X } from 'lucide-react'
@@ -139,18 +139,26 @@ import {
   buildInteractiveMarbleIframeDoc,
   byteSizeOf,
   countMarbleNodes,
+  createLocalNamedVersion,
   createVersion as createDocumentVersionApi,
   duplicateMarbleTemplate,
   generateMarbleCollaboration,
+  getLocalVersionDetail,
   getVersion as getDocumentVersionApi,
   inspectMarbleNodes,
   isTemplatesRootFolder,
   listVersions as listDocumentVersionsApi,
   resolveEvergreenDesignContext,
+  restoreLocalVersion,
   restoreVersion as restoreDocumentVersionApi,
   updateMarbleSourceTitle,
 } from '#/lib/marble'
-import type { DocumentVersionSummary, MarbleActionKind } from '#/lib/marble'
+import type {
+  DocumentVersionDetail,
+  DocumentVersionSummary,
+  LocalDocVersionHistory,
+  MarbleActionKind,
+} from '#/lib/marble'
 import {
   applyServerRenameDocumentReply,
   applyServerRestoreDocumentReply,
@@ -1047,6 +1055,11 @@ export function XDriveWorkspace({
   const [versionsByDocId, setVersionsByDocId] = useState<
     Record<string, DocumentVersionSummary[]>
   >({})
+  const [localHistoryByDocId, setLocalHistoryByDocId] = useState<
+    Partial<Record<string, LocalDocVersionHistory>>
+  >({})
+  const localHistoryByDocIdRef = useRef(localHistoryByDocId)
+  localHistoryByDocIdRef.current = localHistoryByDocId
   const [historyLoadingDocId, setHistoryLoadingDocId] = useState<string | null>(
     null,
   )
@@ -6413,11 +6426,83 @@ export function XDriveWorkspace({
       })
   }
 
+  const handleLoadLocalDocumentVersion = useCallback(
+    async (
+      docId: string,
+      versionId: string,
+    ): Promise<DocumentVersionDetail> => {
+      const detail = getLocalVersionDetail(
+        localHistoryByDocIdRef.current[docId],
+        versionId,
+      )
+      if (!detail) {
+        throw new Error('Version snapshot is not available in local history.')
+      }
+      return detail
+    },
+    [],
+  )
+
+  function applyRestoredDocumentSource(
+    doc: MarbleDocumentFile,
+    restoredSource: string,
+    slug: string,
+  ) {
+    sourceRef.current.set(doc.id, restoredSource)
+    whiteboardUncommittedRef.current.delete(doc.id)
+    if (livePreview?.docId === doc.id) {
+      previewRun.current += 1
+      setLivePreview(null)
+    }
+    if (activeTabRef.current === doc.id) {
+      shownSourceRef.current = restoredSource
+      if (!richEditorKind(doc)) {
+        setFrameDoc(
+          buildInteractiveMarbleIframeDoc(restoredSource, {
+            appSlug: slug,
+            mode,
+            permission,
+            theme,
+            selectedIds: mode === 'source' ? selectedIds : [],
+            proposedIds: [],
+          }),
+        )
+      }
+    }
+    patchFile(doc.id, (curr) => ({
+      ...curr,
+      source: restoredSource,
+      nodeCount: countMarbleNodes(restoredSource),
+      byteSize: byteSizeOf(restoredSource),
+      version: curr.version + 1,
+      updatedAt: new Date().toISOString(),
+      syncState: 'saved',
+      lastEditedBy: YOU,
+    }))
+  }
+
   async function handleCreateNamedVersion(
     doc: MarbleDocumentFile,
     label: string,
   ): Promise<DocumentVersionSummary[] | void> {
-    if (!syncWithServer) return undefined
+    if (!syncWithServer) {
+      const live = allDocsRef.current.find((item) => item.id === doc.id) ?? doc
+      const currentSource = sourceRef.current.get(live.id) ?? live.source
+      const { created, next } = createLocalNamedVersion({
+        doc: live,
+        source: currentSource,
+        label,
+        author: YOU.name,
+        existing: localHistoryByDocIdRef.current[live.id],
+      })
+      localHistoryByDocIdRef.current = {
+        ...localHistoryByDocIdRef.current,
+        [live.id]: next,
+      }
+      setLocalHistoryByDocId((prev) => ({ ...prev, [live.id]: next }))
+      setAgentStatus(`Saved named version "${created.label ?? label}"`)
+      return next.versions
+    }
     const result = await enqueueDriveMutation(async () => {
       const live = allDocsRef.current.find((item) => item.id === doc.id) ?? doc
       const folderPath = folderDiskPath(foldersRef.current, live.folderId)
@@ -6445,7 +6530,25 @@ export function XDriveWorkspace({
       throw new Error('Wait for the current file action to finish first.')
     }
     if (!syncWithServer) {
+      const live = allDocsRef.current.find((item) => item.id === doc.id) ?? doc
+      const currentSource = sourceRef.current.get(live.id) ?? live.source
+      const restored = restoreLocalVersion({
+        doc: live,
+        currentSource,
+        versionId: version.id,
+        author: YOU.name,
+        existing: localHistoryByDocIdRef.current[live.id],
+      })
+      localHistoryByDocIdRef.current = {
+        ...localHistoryByDocIdRef.current,
+        [live.id]: restored.next,
+      }
+      setLocalHistoryByDocId((prev) => ({ ...prev, [live.id]: restored.next }))
+      applyRestoredDocumentSource(live, restored.restoredSource, live.slug)
       setHistoryOpenDocId(null)
+      setAgentStatus(
+        `Restored "${version.label || 'snapshot'}" (previous state saved to Version history)`,
+      )
       return
     }
     const result = await enqueueDriveMutation(async () => {
@@ -6459,32 +6562,7 @@ export function XDriveWorkspace({
         author: YOU.name,
       })
     })
-    sourceRef.current.set(doc.id, result.source)
-    if (activeTabRef.current === doc.id) {
-      shownSourceRef.current = result.source
-      if (!richEditorKind(doc)) {
-        setFrameDoc(
-          buildInteractiveMarbleIframeDoc(result.source, {
-            appSlug: result.slug,
-            mode,
-            permission,
-            theme,
-            selectedIds: mode === 'source' ? selectedIds : [],
-            proposedIds: [],
-          }),
-        )
-      }
-    }
-    patchFile(doc.id, (curr) => ({
-      ...curr,
-      source: result.source,
-      nodeCount: countMarbleNodes(result.source),
-      byteSize: byteSizeOf(result.source),
-      version: curr.version + 1,
-      updatedAt: new Date().toISOString(),
-      syncState: 'saved',
-      lastEditedBy: YOU,
-    }))
+    applyRestoredDocumentSource(doc, result.source, result.slug)
     setVersionsByDocId((prev) => ({ ...prev, [doc.id]: result.versions }))
     setHistoryOpenDocId(null)
     setAgentStatus(
@@ -7117,25 +7195,38 @@ export function XDriveWorkspace({
                       title={activeDoc.title}
                       currentSource={activeDoc.source}
                       readOnly={appReadOnly}
-                      versions={versionsByDocId[activeDoc.id] ?? []}
-                      loadingList={historyLoadingDocId === activeDoc.id}
-                      onLoadVersion={
-                        syncWithServer ? getDocumentVersionApi : undefined
-                      }
-                      onCreateNamedVersion={
+                      versions={
                         syncWithServer
-                          ? (label) =>
-                              handleCreateNamedVersion(activeDoc, label)
-                          : undefined
+                          ? (versionsByDocId[activeDoc.id] ?? [])
+                          : (localHistoryByDocId[activeDoc.id]?.versions ?? [])
+                      }
+                      initialLoadedVersions={
+                        syncWithServer
+                          ? undefined
+                          : localHistoryByDocId[activeDoc.id]?.detailsById
+                      }
+                      loadingList={
+                        syncWithServer && historyLoadingDocId === activeDoc.id
+                      }
+                      onLoadVersion={
+                        syncWithServer
+                          ? getDocumentVersionApi
+                          : handleLoadLocalDocumentVersion
+                      }
+                      onCreateNamedVersion={(label) =>
+                        handleCreateNamedVersion(activeDoc, label)
                       }
                       onRestoreVersion={(version) =>
                         handleRestoreDocumentVersion(activeDoc, version)
                       }
-                      onVersionsChange={(nextVersions) =>
-                        setVersionsByDocId((prev) => ({
-                          ...prev,
-                          [activeDoc.id]: nextVersions,
-                        }))
+                      onVersionsChange={
+                        syncWithServer
+                          ? (nextVersions) =>
+                              setVersionsByDocId((prev) => ({
+                                ...prev,
+                                [activeDoc.id]: nextVersions,
+                              }))
+                          : undefined
                       }
                       onClose={() => setHistoryOpenDocId(null)}
                     />

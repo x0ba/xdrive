@@ -50,6 +50,12 @@ export interface SearchDriveOptions {
   limit?: number
   /** Pagination offset (default `0`). */
   offset?: number
+  /**
+   * Already-seen item keys (`${type}:${id}`) to exclude from this page.
+   * Keeps Load-more pagination stable without duplicating or skipping matches
+   * when document rankings shift between requests.
+   */
+  excludeKeys?: readonly string[]
 }
 
 /**
@@ -124,6 +130,8 @@ export interface SearchDriveResponse {
   results: SearchResultItem[]
   /** Total matching items after applying `types` and `includeTrash` filters. */
   total: number
+  /** Whether additional unseen matching items exist beyond this page. */
+  hasMore?: boolean
   /** Match distribution across all item types prior to `types` filtering. */
   counts: SearchDriveCounts
   /** Query execution duration in milliseconds. */
@@ -187,4 +195,13 @@ export function normalizeSearchType(
   const clean = raw.trim().toLowerCase()
   if (!clean || clean === 'all') return undefined
   return SEARCH_TYPE_ALIASES[clean]
+}
+
+/**
+ * Canonical unique key (`${type}:${id}`) for a search result item.
+ */
+export function searchResultKey(
+  item: Pick<SearchResultItem, 'type' | 'id'>,
+): string {
+  return `${item.type}:${item.id}`
 }
