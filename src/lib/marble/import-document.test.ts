@@ -1024,6 +1024,67 @@ describe('PR #33 review regression coverage (Markdown & PDF fidelity)', () => {
     ])
   })
 
+  it('reads short PDF bullet columns down each column instead of merging rows', () => {
+    const extracted = extractPdfStructuredBlocks([
+      {
+        pageNumber: 1,
+        pageWidth: 612,
+        pageHeight: 792,
+        items: [
+          {
+            str: '• Left alpha line',
+            x: 54,
+            y: 700,
+            width: 80,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: '• Right alpha line',
+            x: 324,
+            y: 700,
+            width: 88,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: '• Left beta line',
+            x: 54,
+            y: 686,
+            width: 80,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: '• Right beta line',
+            x: 324,
+            y: 686,
+            width: 88,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+        ],
+      },
+    ])
+
+    expect(extracted.blocks).toEqual([
+      {
+        type: 'list',
+        ordered: false,
+        items: ['Left alpha line', 'Left beta line'],
+      },
+      {
+        type: 'list',
+        ordered: false,
+        items: ['Right alpha line', 'Right beta line'],
+      },
+    ])
+  })
+
   it('strips margin running headers/footers while preserving Experiment 1/2/3 titles and mid-page lines', async () => {
     // 1. Direct regression for Experiment 1 / Experiment 2 / Experiment 3 at top of pages
     const experiments = extractPdfStructuredBlocks([

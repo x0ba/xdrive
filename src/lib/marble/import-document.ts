@@ -1444,6 +1444,7 @@ interface EvaluatedBand {
 
 interface ClassifiedSplitRow {
   kind: 'spanning' | 'both' | 'left' | 'right'
+  row: PdfYRow
   left: readonly PdfHorizontalSegment[]
   right: readonly PdfHorizontalSegment[]
 }
@@ -1471,10 +1472,53 @@ function isProseColumnSide(
   const trimmed = text.trim()
   if (!trimmed) return false
   const words = trimmed.split(/\s+/).length
-  // Wrapped article lines are long or fill the column. Labels, values, and
-  // table cells are short and narrow.
   if (trimmed.length >= 32 || words >= 6) return true
   return width >= Math.max(160, fontSize * 15)
+}
+
+function isListColumnText(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  if (isHangingListMarker(trimmed)) return true
+  if (parseBulletPrefix(trimmed) !== null) return true
+  return parseOrderedPrefix(trimmed) !== null
+}
+
+function isShortLabelText(
+  text: string,
+  width: number,
+  fontSize: number,
+): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || isListColumnText(trimmed)) return false
+  if (isProseColumnSide(trimmed, width, fontSize)) return false
+  const words = trimmed.split(/\s+/).length
+  return trimmed.length <= 24 && words <= 4
+}
+
+function labelValueGap(
+  left: readonly PdfHorizontalSegment[],
+  right: readonly PdfHorizontalSegment[],
+): number {
+  let leftEdge = -Infinity
+  let rightEdge = Infinity
+  for (const segment of left) leftEdge = Math.max(leftEdge, segment.x1)
+  for (const segment of right) rightEdge = Math.min(rightEdge, segment.x0)
+  return rightEdge - leftEdge
+}
+
+function isLabelValuePair(
+  left: readonly PdfHorizontalSegment[],
+  right: readonly PdfHorizontalSegment[],
+  fontSize: number,
+): boolean {
+  const leftText = joinSegmentText(left)
+  const rightText = joinSegmentText(right)
+  if (isListColumnText(leftText) || isListColumnText(rightText)) return false
+  const leftWidth = widestSegmentWidth(left)
+  if (!isShortLabelText(leftText, leftWidth, fontSize)) return false
+  // A form leaves a hole wider than the label. A reading column does not.
+  return labelValueGap(left, right) > Math.max(leftWidth, fontSize * 4) * 1.5
 }
 
 function isRowOrientedBand(
@@ -1485,25 +1529,27 @@ function isRowOrientedBand(
   const paired = entries.filter((entry) => entry.kind === 'both')
   if (paired.length < 2 || paired.length / entries.length < 0.6) return false
 
-  let recordPairs = 0
-  let prosePairs = 0
+  let tablePairs = 0
+  let labelPairs = 0
   for (const entry of paired) {
-    const leftProse = isProseColumnSide(
-      joinSegmentText(entry.left),
-      widestSegmentWidth(entry.left),
-      medianFontSize,
-    )
-    const rightProse = isProseColumnSide(
-      joinSegmentText(entry.right),
-      widestSegmentWidth(entry.right),
-      medianFontSize,
-    )
-    if (leftProse && rightProse) prosePairs += 1
-    else recordPairs += 1
+    const leftText = joinSegmentText(entry.left)
+    const rightText = joinSegmentText(entry.right)
+    // Short bullets in parallel columns are lists, not table cells.
+    if (isListColumnText(leftText) && isListColumnText(rightText)) continue
+    if (entry.row.segments.length >= 3) {
+      tablePairs += 1
+      continue
+    }
+    if (isLabelValuePair(entry.left, entry.right, medianFontSize)) {
+      labelPairs += 1
+    }
   }
 
-  // Same-baseline label/value rows and table rows outnumber real prose columns.
-  return recordPairs >= 2 && recordPairs > prosePairs
+  const pairedCount = paired.length
+  return (
+    (tablePairs >= 2 && tablePairs / pairedCount >= 0.6) ||
+    (labelPairs >= 2 && labelPairs / pairedCount >= 0.6)
+  )
 }
 
 function evaluateCandidateSplit(
