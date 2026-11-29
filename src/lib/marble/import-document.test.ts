@@ -1085,6 +1085,99 @@ describe('PR #33 review regression coverage (Markdown & PDF fidelity)', () => {
     ])
   })
 
+  it('reads three columns of full sentences down each column', () => {
+    const extracted = extractPdfStructuredBlocks([
+      {
+        pageNumber: 1,
+        pageWidth: 612,
+        pageHeight: 792,
+        items: [
+          {
+            str: 'Alpha column opens with a full sentence here.',
+            x: 54,
+            y: 700,
+            width: 140,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: 'Beta column opens with a full sentence here.',
+            x: 220,
+            y: 700,
+            width: 140,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: 'Gamma column opens with a full sentence here.',
+            x: 386,
+            y: 700,
+            width: 140,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: 'Alpha column closes with its second sentence.',
+            x: 54,
+            y: 676,
+            width: 140,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: 'Beta column closes with its second sentence.',
+            x: 220,
+            y: 676,
+            width: 140,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: 'Gamma column closes with its second sentence.',
+            x: 386,
+            y: 676,
+            width: 140,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+        ],
+      },
+    ])
+
+    expect(extracted.blocks).toEqual([
+      {
+        type: 'paragraph',
+        text: 'Alpha column opens with a full sentence here.',
+      },
+      {
+        type: 'paragraph',
+        text: 'Alpha column closes with its second sentence.',
+      },
+      {
+        type: 'paragraph',
+        text: 'Beta column opens with a full sentence here.',
+      },
+      {
+        type: 'paragraph',
+        text: 'Beta column closes with its second sentence.',
+      },
+      {
+        type: 'paragraph',
+        text: 'Gamma column opens with a full sentence here.',
+      },
+      {
+        type: 'paragraph',
+        text: 'Gamma column closes with its second sentence.',
+      },
+    ])
+  })
+
   it('strips margin running headers/footers while preserving Experiment 1/2/3 titles and mid-page lines', async () => {
     // 1. Direct regression for Experiment 1 / Experiment 2 / Experiment 3 at top of pages
     const experiments = extractPdfStructuredBlocks([

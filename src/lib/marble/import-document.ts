@@ -1521,6 +1521,16 @@ function isLabelValuePair(
   return labelValueGap(left, right) > Math.max(leftWidth, fontSize * 4) * 1.5
 }
 
+function rowSegmentsAreProse(
+  segments: readonly PdfHorizontalSegment[],
+  fontSize: number,
+): boolean {
+  if (segments.length === 0) return false
+  return segments.every((segment) =>
+    isProseColumnSide(segment.textHint, segment.x1 - segment.x0, fontSize),
+  )
+}
+
 function isRowOrientedBand(
   entries: readonly ClassifiedSplitRow[],
   medianFontSize: number,
@@ -1536,7 +1546,11 @@ function isRowOrientedBand(
     const rightText = joinSegmentText(entry.right)
     // Short bullets in parallel columns are lists, not table cells.
     if (isListColumnText(leftText) && isListColumnText(rightText)) continue
-    if (entry.row.segments.length >= 3) {
+    // Three short cells are a table. Three full sentences are reading columns.
+    if (
+      entry.row.segments.length >= 3 &&
+      !rowSegmentsAreProse(entry.row.segments, medianFontSize)
+    ) {
       tablePairs += 1
       continue
     }
