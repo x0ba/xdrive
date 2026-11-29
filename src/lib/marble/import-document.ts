@@ -1442,6 +1442,70 @@ interface EvaluatedBand {
   gutter: number
 }
 
+interface ClassifiedSplitRow {
+  kind: 'spanning' | 'both' | 'left' | 'right'
+  left: readonly PdfHorizontalSegment[]
+  right: readonly PdfHorizontalSegment[]
+}
+
+function joinSegmentText(segments: readonly PdfHorizontalSegment[]): string {
+  return segments
+    .map((segment) => segment.textHint.trim())
+    .filter((text) => text.length > 0)
+    .join(' ')
+}
+
+function widestSegmentWidth(segments: readonly PdfHorizontalSegment[]): number {
+  let widest = 0
+  for (const segment of segments) {
+    widest = Math.max(widest, segment.x1 - segment.x0)
+  }
+  return widest
+}
+
+function isProseColumnSide(
+  text: string,
+  width: number,
+  fontSize: number,
+): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  const words = trimmed.split(/\s+/).length
+  // Wrapped article lines are long or fill the column. Labels, values, and
+  // table cells are short and narrow.
+  if (trimmed.length >= 32 || words >= 6) return true
+  return width >= Math.max(160, fontSize * 15)
+}
+
+function isRowOrientedBand(
+  entries: readonly ClassifiedSplitRow[],
+  medianFontSize: number,
+): boolean {
+  if (entries.length < 2) return false
+  const paired = entries.filter((entry) => entry.kind === 'both')
+  if (paired.length < 2 || paired.length / entries.length < 0.6) return false
+
+  let recordPairs = 0
+  let prosePairs = 0
+  for (const entry of paired) {
+    const leftProse = isProseColumnSide(
+      joinSegmentText(entry.left),
+      widestSegmentWidth(entry.left),
+      medianFontSize,
+    )
+    const rightProse = isProseColumnSide(
+      joinSegmentText(entry.right),
+      widestSegmentWidth(entry.right),
+      medianFontSize,
+    )
+    if (leftProse && rightProse) prosePairs += 1
+    else recordPairs += 1
+  }
+
+  // Same-baseline label/value rows and table rows outnumber real prose columns.
+  return recordPairs >= 2 && recordPairs > prosePairs
+}
+
 function evaluateCandidateSplit(
   rows: readonly PdfYRow[],
   splitX: number,
@@ -1564,13 +1628,15 @@ function evaluateCandidateSplit(
         ((leftRowCount >= 2 && rightWidth >= 70) ||
           (rightRowCount >= 2 && leftWidth >= 70)))
 
+    const rowOriented = isRowOrientedBand(slice, medianFontSize)
     const validMultiColumn =
       hasProse &&
       gutter >= minGutterThreshold &&
       leftWidth >= minColWidth &&
       rightWidth >= minColWidth &&
       yOverlaps &&
-      denseEnough
+      denseEnough &&
+      !rowOriented
 
     if (validMultiColumn) {
       totalScore += leftRowCount + rightRowCount + bothRowCount * 2

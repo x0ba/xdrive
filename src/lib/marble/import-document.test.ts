@@ -874,6 +874,156 @@ describe('PR #33 review regression coverage (Markdown & PDF fidelity)', () => {
     expect(examine('two-column.mrbl', draft.source)).toEqual([])
   })
 
+  it('keeps PDF label/value rows and table rows together before column reading order', () => {
+    const labelValue = extractPdfStructuredBlocks([
+      {
+        pageNumber: 1,
+        pageWidth: 612,
+        pageHeight: 792,
+        items: [
+          {
+            str: 'Name',
+            x: 54,
+            y: 720,
+            width: 36,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: 'Alice',
+            x: 300,
+            y: 720,
+            width: 36,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: 'Date',
+            x: 54,
+            y: 680,
+            width: 32,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: '2026-01-05',
+            x: 300,
+            y: 680,
+            width: 78,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+        ],
+      },
+    ])
+
+    expect(labelValue.blocks).toEqual([
+      { type: 'paragraph', text: 'Name Alice' },
+      { type: 'paragraph', text: 'Date 2026-01-05' },
+    ])
+
+    const table = extractPdfStructuredBlocks([
+      {
+        pageNumber: 1,
+        pageWidth: 612,
+        pageHeight: 792,
+        items: [
+          {
+            str: 'Param',
+            x: 54,
+            y: 700,
+            width: 42,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: 'Before',
+            x: 220,
+            y: 700,
+            width: 48,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: 'After',
+            x: 400,
+            y: 700,
+            width: 40,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: 'Gain',
+            x: 54,
+            y: 676,
+            width: 36,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: '10 dB',
+            x: 220,
+            y: 676,
+            width: 36,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: '14 dB',
+            x: 400,
+            y: 676,
+            width: 36,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: 'Phase',
+            x: 54,
+            y: 652,
+            width: 42,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: '2 deg',
+            x: 220,
+            y: 652,
+            width: 40,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+          {
+            str: '5 deg',
+            x: 400,
+            y: 652,
+            width: 40,
+            height: 11,
+            fontSize: 11,
+            fontName: 'Regular',
+          },
+        ],
+      },
+    ])
+
+    expect(table.blocks).toEqual([
+      { type: 'paragraph', text: 'Param Before After' },
+      { type: 'paragraph', text: 'Gain 10 dB 14 dB' },
+      { type: 'paragraph', text: 'Phase 2 deg 5 deg' },
+    ])
+  })
+
   it('strips margin running headers/footers while preserving Experiment 1/2/3 titles and mid-page lines', async () => {
     // 1. Direct regression for Experiment 1 / Experiment 2 / Experiment 3 at top of pages
     const experiments = extractPdfStructuredBlocks([
